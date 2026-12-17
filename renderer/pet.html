@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>OpenCode 桌宠</title>
+<title>OpenMoyu</title>
 <style>
   * { box-sizing: border-box; }
   html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: transparent; }
@@ -29,61 +29,149 @@
     padding: 4px 8px 2px;
   }
 
+  /* 头顶像素气泡：三行 —— 状态+时长 / 会话 / 任务（图标+文字+数量） */
   .bubble {
+    --accent: #7ee8ff;
     position: relative;
-    max-width: 322px;
-    margin-bottom: 0;
-    padding: 7px 13px 8px;
-    border-radius: 14px;
-    background: rgba(20, 31, 50, .92);
-    border: 1px solid rgba(255,255,255,.12);
-    box-shadow: 0 8px 22px rgba(0,0,0,.32);
-    text-align: center;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 110px;
+    max-width: 230px;
+    margin-bottom: 6px;
+    padding: 6px 8px 6px;
+    background: rgba(21, 18, 43, .96);
+    border: 2px solid #f4efe0;
+    box-shadow: 2px 2px 0 #000;
+    color: #f4efe0;
+    text-align: left;
     pointer-events: auto;
     opacity: 1;
     transform: translateY(0);
-    transition: opacity .22s ease, transform .22s ease;
+    transition: opacity .18s steps(2, end), transform .18s steps(2, end);
   }
   body[data-bubble="hidden"] .bubble {
     opacity: 0;
     transform: translateY(5px);
     pointer-events: none;
   }
-  .bubble::after {
-    content: "";
+  body[data-mood="thinking"] .bubble { --accent: #c4a8ff; }
+  body[data-mood="result"] .bubble { --accent: #7af0c8; }
+  body[data-mood="waiting"] .bubble { --accent: #ffd23f; }
+  body[data-mood="done"] .bubble,
+  body[data-mood="success"] .bubble { --accent: #7dff8a; }
+  body[data-mood="error"] .bubble,
+  body[data-mood="offline"] .bubble { --accent: #ff6b8b; }
+
+  .bubble-tail {
     position: absolute;
     left: 50%;
-    bottom: -6px;
-    width: 11px;
-    height: 11px;
-    background: rgba(20, 31, 50, .92);
-    border-right: 1px solid rgba(255,255,255,.12);
-    border-bottom: 1px solid rgba(255,255,255,.12);
-    transform: translateX(-50%) rotate(45deg);
+    top: 100%;
+    width: 8px;
+    height: 4px;
+    margin-top: -2px;
+    transform: translateX(-50%);
+    background: rgba(21, 18, 43, .96);
+    border-left: 2px solid #f4efe0;
+    border-right: 2px solid #f4efe0;
+    border-bottom: 2px solid #f4efe0;
   }
-  .bubble-main {
-    font-size: 14px;
-    font-weight: 650;
+  .bubble-line1 {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-width: 0;
+  }
+  .bubble-status-wrap {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    min-width: 0;
+  }
+  .bubble-status-icon { display: none; flex: none; color: var(--accent); }
+  .bubble-status-icon svg { display: block; width: 12px; height: 12px; }
+  .bubble-status-icon.show { display: flex; align-items: center; }
+  .bubble-status-icon.anim { animation: pixBlink 1.2s steps(2, end) infinite; }
+  .bubble-status-icon.shake { animation: pixShake .4s steps(2, end) infinite; }
+  .bubble-status {
+    font-family: ui-monospace, Menlo, monospace;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--accent);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .bubble-sub {
+  .bubble-time {
+    font-family: ui-monospace, Menlo, monospace;
+    font-size: 10px;
+    color: #b8b0dd;
+    white-space: nowrap;
+    flex: none;
+  }
+  .bubble-session {
+    font-family: ui-monospace, Menlo, monospace;
+    font-size: 9.5px;
+    color: #b8b0dd;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .bubble-tasks {
+    display: flex;
+    align-items: center;
+    gap: 9px;
     margin-top: 2px;
-    font-size: 11px;
-    color: #9db0cb;
-    white-space: nowrap;
     overflow: hidden;
-    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  body[data-mood="working"] .bubble-main,
-  body[data-mood="thinking"] .bubble-main,
-  body[data-mood="result"] .bubble-main,
-  body[data-mood="waiting"] .bubble-main { color: #69c8ff; }
-  body[data-mood="done"] .bubble-main,
-  body[data-mood="success"] .bubble-main { color: #4ade80; }
-  body[data-mood="error"] .bubble-main,
-  body[data-mood="offline"] .bubble-main { color: #f87171; }
+  .bubble-tasks:empty { display: none; }
+  .task-chip {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-family: ui-monospace, Menlo, monospace;
+    font-size: 9.5px;
+    font-weight: 700;
+    color: #f4efe0;
+    white-space: nowrap;
+    flex: none;
+  }
+  .task-chip.more { color: #b8b0dd; }
+
+  .task-icon { display: flex; color: var(--accent); }
+  .task-icon svg { display: block; width: 12px; height: 12px; }
+  .bubble-line1 .bubble-tasks { margin-top: 0; margin-right: auto; gap: 10px; }
+  .buff {
+    --c: #7ee8ff;
+    position: relative;
+    width: 18px;
+    height: 18px;
+    background: #15122b;
+    border: 1.5px solid var(--c);
+    box-shadow: inset 0 0 0 1.5px #15122b, inset 0 0 0 2.5px #000, 1.5px 1.5px 0 #000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--c);
+    flex: none;
+  }
+  .buff svg { display: block; width: 12px; height: 12px; }
+  .buff.anim-work { animation: pixBob 1s steps(2, end) infinite; }
+
+  @keyframes pixBob {
+    0% { transform: translateY(0); }
+    50% { transform: translateY(-2px); }
+  }
+  @keyframes pixBlink {
+    0% { opacity: 1; }
+    50% { opacity: .45; }
+  }
+  @keyframes pixShake {
+    0% { transform: translateX(-1px); }
+    50% { transform: translateX(1px); }
+  }
 
   .stage {
     position: relative;
@@ -165,9 +253,16 @@
 </head>
 <body data-mood="connecting" data-bubble="hidden">
   <div class="root">
-    <div class="bubble pet-hit">
-      <div class="bubble-main" id="bubbleMain">连接中…</div>
-      <div class="bubble-sub" id="bubbleSub">正在询问 Mac mini</div>
+    <div class="bubble pet-hit" id="bubble" title="">
+      <div class="bubble-line1">
+        <span class="bubble-status-wrap">
+          <span class="bubble-status-icon" id="bubbleStatusIcon"></span>
+          <span class="bubble-status" id="bubbleStatus"></span>
+        </span>
+        <span class="bubble-tasks" id="bubbleTasks"></span>
+      </div>
+      <div class="bubble-session" id="bubbleSession"></div>
+      <span class="bubble-tail"></span>
     </div>
 
     <div class="stage" id="stage">
@@ -183,8 +278,11 @@
 (() => {
   const api = window.petAPI
   const elBody = document.body
-  const bubbleMain = document.getElementById('bubbleMain')
-  const bubbleSub = document.getElementById('bubbleSub')
+  const bubbleEl = document.getElementById('bubble')
+  const bubbleStatusEl = document.getElementById('bubbleStatus')
+  const bubbleStatusIconEl = document.getElementById('bubbleStatusIcon')
+  const bubbleSessionEl = document.getElementById('bubbleSession')
+  const bubbleTasksEl = document.getElementById('bubbleTasks')
   const canvas = document.getElementById('fishCanvas')
   const hit = document.getElementById('fishHit')
   const paint = canvas.getContext('2d')
@@ -518,39 +616,162 @@
     }, 210)
   }
 
+  // 紧凑时长：12 秒 → 0:12，1 分 24 秒 → 1:24，1 小时 → 1:02:03
   function fmtDuration(ms) {
-    const s = Math.max(0, Math.floor(ms / 1000))
-    if (s < 60) return s + ' 秒'
-    const m = Math.floor(s / 60)
-    if (m < 60) return m + ' 分钟'
-    return Math.floor(m / 60) + ' 小时 ' + (m % 60) + ' 分钟'
+    const total = Math.max(0, Math.floor(ms / 1000))
+    const h = Math.floor(total / 3600)
+    const m = Math.floor((total % 3600) / 60)
+    const s = total % 60
+    const ss = String(s).padStart(2, '0')
+    if (h > 0) return h + ':' + String(m).padStart(2, '0') + ':' + ss
+    return m + ':' + ss
   }
 
+  // 8x8 像素图，# 为亮点。与 Swift 版保持同一套点阵。
+  const PIX = {
+    terminal: ['........', '#.......', '.#......', '..#.....', '.#......', '#.......', '....####', '........'],
+    pencil:   ['......##', '........', '....###.', '...##...', '..##....', '.##.....', '##......', '#.......'],
+    search:   ['..####..', '.#....#.', '.#....#.', '.#....#.', '..####.#', '.....#.#', '......##', '........'],
+    doc:      ['.######.', '.#....#.', '.#.##.#.', '.#....#.', '.#.###.#', '.#....#.', '.######.', '........'],
+    check:    ['......##', '.....##.', '#...##..', '##.##...', '.###....', '..#.....', '........', '........'],
+    bang:     ['...##...', '...##...', '...##...', '...##...', '...##...', '........', '...##...', '...##...'],
+    cross:    ['##....##', '###..###', '.######.', '..####..', '..####..', '.######.', '###..###', '##....##'],
+    dots:     ['........', '........', '........', '##.##.##', '........', '........', '........', '........'],
+    bulb:     ['..####..', '.######.', '########', '########', '.######.', '..####..', '..####..', '...##...'],
+    gear:     ['...##...', '.#.##.#.', '..####..', '##.##.##', '##.##.##', '..####..', '.#.##.#.', '...##...'],
+  }
+  function pixSvg(name) {
+    const rows = PIX[name] || PIX.gear
+    let rects = ''
+    for (let y = 0; y < rows.length; y++) {
+      for (let x = 0; x < rows[y].length; x++) {
+        if (rows[y][x] === '#') rects += `<rect x="${x}" y="${y}" width="1" height="1"/>`
+      }
+    }
+    return `<svg viewBox="0 0 8 8" shape-rendering="crispEdges" fill="currentColor">${rects}</svg>`
+  }
+  const TOOL_ICON = {
+    shell: 'terminal', bash: 'terminal', execute: 'terminal', terminal: 'terminal', command: 'terminal', pty: 'terminal', shell_command: 'terminal',
+    read: 'doc', read_file: 'doc', view: 'doc', cat: 'doc', open: 'doc', task: 'doc', todowrite: 'doc', todo: 'doc', plan: 'doc', skill: 'doc',
+    edit: 'pencil', write: 'pencil', apply_patch: 'pencil', patch: 'pencil', multiedit: 'pencil', replace: 'pencil', edit_file: 'pencil', write_file: 'pencil',
+    grep: 'search', glob: 'search', list: 'search', ls: 'search', webfetch: 'search', websearch: 'search', web_search: 'search', search: 'search', find: 'search', browser: 'search', browse: 'search', fetch: 'search',
+    question: 'bang', ask: 'bang', ask_user: 'bang',
+  }
+  const TOOL_LABEL = {
+    shell: '跑命令', bash: '跑命令', execute: '执行', command: '跑命令', pty: '跑命令',
+    read: '读文件', read_file: '读文件', view: '看文件', cat: '读文件', open: '打开文件', task: '派任务',
+    todowrite: '记待办', todo: '记待办', plan: '做计划', skill: '用技能',
+    edit: '改文件', write: '写文件', apply_patch: '改文件', patch: '改文件', multiedit: '改文件', replace: '改文件', edit_file: '改文件', write_file: '写文件',
+    grep: '搜代码', glob: '找文件', list: '列目录', ls: '列目录', webfetch: '读网页', websearch: '搜网页', web_search: '搜网页', search: '搜索', find: '查找', browser: '开浏览器', browse: '开浏览器', fetch: '抓网页',
+    question: '等你回答', ask: '等你回答', ask_user: '等你回答', gear: '干活',
+  }
+  const MOOD_COLOR = {
+    working: '#7ee8ff', thinking: '#c4a8ff', result: '#7af0c8',
+    waiting: '#ffd23f', success: '#7dff8a', done: '#7dff8a', error: '#ff6b8b',
+  }
+  const MOOD_ANIM = {
+    working: 'work', thinking: 'think', result: 'think',
+    waiting: 'wait', error: 'error', success: 'done', done: 'done',
+  }
+  function buffHtml(icon, latest, stack, more) {
+    if (more) return `<div class="buff more" style="--c:#c9c1f0">+${more}</div>`
+    const label = stack > 1 ? `<span class="n show">×${stack}</span>` : '<span class="n"></span>'
+    const spark = icon === 'check' ? '<i class="spark s1"></i><i class="spark s2"></i><i class="spark s3"></i>' : ''
+    return `<div class="buff ${latest ? 'latest' : ''}">${pixSvg(icon)}${label}${spark}</div>`
+  }
+  function bubbleTasksFor(s) {
+    const tasks = Array.isArray(s.tasks) ? s.tasks : []
+    const counts = {}
+    for (const t of tasks) {
+      const icon = TOOL_ICON[(t.toolKey || '').toLowerCase()] || 'gear'
+      counts[icon] = (counts[icon] || 0) + 1
+    }
+    let order = ['terminal', 'pencil', 'search', 'doc', 'bang', 'gear'].filter((k) => counts[k])
+    if (!order.length) order = ['gear']
+    const items = order.slice(0, 3).map((icon) => ({ icon, label: ACTION_LABEL[icon] || '干活', stack: counts[icon], more: 0 }))
+    if (order.length > 3) items.push({ icon: '', label: '', stack: 0, more: order.length - 3 })
+    return items
+  }
+
+  let lastBubbleKey = ''
+  const ACTION_LABEL = { terminal: '跑命令', pencil: '改文件', search: '搜代码', doc: '读文件', bang: '问问题', gear: '干活' }
+  const STATUS_TEXT = {
+    working: '干活中', thinking: '思考中…', result: '整理中…', waiting: '等你确认…',
+    success: '搞定啦！', done: '搞定啦！', error: '呜…出错了', offline: '联系不上 Mac mini', connecting: '连接中…',
+  }
   function renderBubble(s) {
     const mood = s.mood || 'connecting'
     const showBubble = BUBBLE_MOODS.has(mood)
     elBody.dataset.bubble = showBubble ? 'show' : 'hidden'
-    if (!showBubble) return
-    const label = MOOD_LABEL[mood] || mood
-    bubbleMain.textContent = mood === 'working' && s.tool ? `${label} · ${s.tool}` : label
-    const elapsed = '已持续 ' + fmtDuration((s.now || Date.now()) - (s.since || Date.now()))
-    if (mood === 'working' || mood === 'thinking' || mood === 'result' || mood === 'waiting') {
-      const models = Array.isArray(s.activeModels) ? s.activeModels : []
-      const skinLabels = models.map((m) => m.modelLabel || m.label).filter(Boolean)
-      let head = ''
-      if (skinLabels.length > 1) head = `同时 ${skinLabels.join(' + ')}`
-      else if (s.count > 1) head = `同时 ${s.count} 个会话`
-      else head = s.title || ''
-      bubbleSub.textContent = (head ? head + ' · ' : '') + elapsed
-    } else if (mood === 'done' || mood === 'success') {
-      bubbleSub.textContent = s.title || '刚刚完成'
-    } else if (mood === 'error') {
-      bubbleSub.textContent = s.title || '看看会话里发生了什么'
-    } else if (mood === 'offline') {
-      bubbleSub.textContent = s.error || '检查 Mac mini 上的 OpenCode 服务'
-    } else {
-      bubbleSub.textContent = '正在询问 Mac mini'
+    if (!showBubble) {
+      bubbleEl.removeAttribute('title')
+      lastBubbleKey = ''
+      return
     }
+    const color = MOOD_COLOR[mood] || '#7ee8ff'
+    const tasks = Array.isArray(s.tasks) ? s.tasks : []
+    const working = mood === 'working'
+    const busy = working || mood === 'thinking' || mood === 'result' || mood === 'waiting'
+    const items = working ? bubbleTasksFor(s) : []
+    const timeText = busy ? fmtDuration((s.now || Date.now()) - (s.since || Date.now())) : ''
+
+    let statusIcon = null
+    if (mood === 'thinking') statusIcon = 'bulb'
+    else if (mood === 'result') statusIcon = 'doc'
+    else if (mood === 'waiting') statusIcon = 'bang'
+    else if (mood === 'success' || mood === 'done') statusIcon = 'check'
+    else if (mood === 'error' || mood === 'offline') statusIcon = 'cross'
+
+    // 第一行：干活中直接是子任务，其余状态是状态文字
+    const statusText = working ? (items.length ? '' : '干活中') : (STATUS_TEXT[mood] || mood)
+
+    // 第二行：会话 · 时间
+    let sessionText = ''
+    if (busy) {
+      if (s.count > 1) sessionText = `${s.count} 个对话`
+      else {
+        let title = s.title || '未命名对话'
+        if (title.length > 14) title = title.slice(0, 14) + '…'
+        sessionText = title
+      }
+    } else if (mood === 'done' || mood === 'success') {
+      sessionText = s.title || '刚刚完成'
+    } else if (mood === 'error') {
+      sessionText = s.title || '看看会话里发生了什么'
+    }
+    const line2 = [sessionText, timeText].filter(Boolean).join(' · ')
+
+    const key = mood + '|' + statusText + '|' + items.map(i => `${i.icon}:${i.label || ''}:${i.stack || 0}:${i.more || 0}`).join(',')
+    if (key !== lastBubbleKey) {
+      lastBubbleKey = key
+      if (statusIcon) {
+        bubbleStatusIconEl.innerHTML = pixSvg(statusIcon)
+        bubbleStatusIconEl.className = 'bubble-status-icon show' + (mood === 'thinking' || mood === 'waiting' ? ' anim' : '') + (mood === 'error' ? ' shake' : '')
+      } else {
+        bubbleStatusIconEl.innerHTML = ''
+        bubbleStatusIconEl.className = 'bubble-status-icon'
+      }
+      bubbleTasksEl.innerHTML = items.map((it) => {
+        if (it.more) return `<span class="task-chip more">+${it.more}</span>`
+        return `<span class="task-chip"><span class="task-icon" style="color:${color}">${pixSvg(it.icon)}</span>${it.label}${it.stack > 1 ? `×${it.stack}` : ''}</span>`
+      }).join('')
+    }
+    bubbleStatusEl.textContent = statusText
+    bubbleSessionEl.textContent = line2
+
+    // 悬停提示：完整明细
+    const chips = items.map(it => it.more ? `+${it.more}` : it.label + (it.stack > 1 ? `×${it.stack}` : '')).join('、')
+    const tip = [working ? (chips || '干活中') : statusText, line2]
+    if (working && tasks.length > 1) {
+      const lines = tasks.slice(0, 5).map((t) => {
+        const c = t.toolCount > 1 ? `×${t.toolCount}` : ''
+        const title = (t.title || '').length > 24 ? t.title.slice(0, 24) + '…' : (t.title || '')
+        return `· ${TOOL_LABEL[(t.toolKey || '').toLowerCase()] || t.toolKey || '干活'}${c} · ${title}`
+      })
+      tip.push(lines.join('\n'))
+      if (tasks.length > 5) tip.push(`… 另有 ${tasks.length - 5} 个任务`)
+    }
+    bubbleEl.title = tip.filter(Boolean).join('\n')
   }
 
   let lastScale = 0

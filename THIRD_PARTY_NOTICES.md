@@ -1,6 +1,6 @@
 # 第三方素材与开源许可记录
 
-OpenCodePet 的界面代码为本项目自研，但桌宠角色动画使用第三方社区素材，**仅限个人与非商业使用**。
+OpenMoyu 的界面代码为本项目自研，但桌宠角色动画使用第三方社区素材，**仅限个人与非商业使用**。
 
 ## 1. aboutme-pets（角色动作素材）
 
@@ -18,11 +18,15 @@ OpenCodePet 的界面代码为本项目自研，但桌宠角色动画使用第�
 - 授权：代码 MIT；角色立绘 **CC BY-NC-SA 4.0**（`characters/LICENSE.md`）。
 - 我们的使用方式：只使用角色立绘的动画衍生素材，不改动、不单独分发原立绘；公开分享衍生素材时必须署名并保持相同许可。
 
-## 3. fish-pet / dsh-pet（当前“蓝毛小女仆”DeepSeek 形象）
+## 3. dsh-pet / fish-pet / DeepWhale-Desktop（当前“鲸鱼娘”DeepSeek 形象）
 
-- 仓库：https://github.com/heimoshuiyu/fish-pet 、https://github.com/PC2005-cloud/dsh-pet
-- fish-pet 代码 MIT；动画 / 音效素材来自 dsh-pet，**禁止商用**，公开渠道分发须署名 dsh-pet。
-- 当前应用内 `assets/anims` 的 109 段透明 WebM 动画由 fish-pet 包中的 `gui-experimental.cjs` 提取。
+- 上游仓库：https://github.com/PC2005-cloud/dsh-pet （角色设计署名 ZipZipPipe，角色原型 https://github.com/vlln/whale-girl）
+- fish-pet 仓库：https://github.com/heimoshuiyu/fish-pet （代码 MIT；动画 / 音效素材来自 dsh-pet，**禁止商用**，公开渠道分发须署名 dsh-pet）
+- 当前应用内 `assets/anims` 的 109 段透明 WebM 动画（960×540 VP9-alpha）取自 DeepWhale-Desktop 基于 dsh-pet 1280×720 绿幕母版重制的 960×540 版本（含去水印、绿幕抠像、despill 去绿边）：
+  - 仓库：https://github.com/Leviathan173/DeepSeek-Balance-Whale-Widget-Anywhere
+  - 目录：`desktop/public/pet/`（commit `c1e6f9406537d84dd827de4e963cbea5f9bc36f3`）
+  - 许可：MIT（Copyright (c) 2026 PC2005-cloud），保留 dsh-pet、ZipZipPipe、vlln/whale-girl 署名；素材同样禁止商用。
+- 动作文件名与上游中文动作名的对应关系记录在 `assets/anims/PROVENANCE.md`。旧版 fish-pet 提取的 480×270 资产已替换。
 
 ## 使用边界（重要）
 

@@ -22,6 +22,7 @@ import time
 import urllib.parse
 import urllib.request
 
+import numpy as np
 from PIL import Image
 
 REPO_RAW = 'https://raw.githubusercontent.com/hunmer/aboutme-pets/main'
@@ -104,6 +105,52 @@ def fetch(url, timeout=40):
     return urllib.request.urlopen(req, timeout=timeout).read()
 
 
+def clean_edge_colors(frame):
+    """还原半透明边缘的真实前景色（去绿幕溢色），并把透明区域的 RGB 做 alpha bleed。
+
+    源 spritesheet 是在绿幕底色 (51,190,65) 上抠像制作的：
+    - 全透明像素残留了绿色；
+    - 半透明边缘是 前景色*alpha + 绿底色*(1-alpha)，所以深色描边会偏橄榄绿、
+      浅色边缘会泛绿。直接替换颜色会毁掉描边（出现白边），只过滤明显偏绿的
+      像素又会留下橄榄绿毛边；正确做法是按 alpha 反解出前景色，再对透明像素
+      用邻近前景色外扩，避免视频 4:2:0 色度采样把底色混进边缘。
+    """
+    arr = np.array(frame, dtype=np.uint8)
+    rgb = arr[..., :3].astype(np.float32)
+    alpha = arr[..., 3].astype(np.float32)
+    a = alpha / 255.0
+    key = np.array([51.0, 190.0, 65.0], dtype=np.float32)
+    unmixed = rgb.copy()
+    semi = (alpha >= 16) & (alpha < 250)
+    for c in range(3):
+        val = (rgb[..., c] - (1.0 - a) * key[c]) / np.maximum(a, 1e-3)
+        unmixed[..., c] = np.where(semi, val, unmixed[..., c])
+    rgb = np.clip(unmixed, 0, 255)
+    # 低透明度与全透明像素都用邻近高不透明度前景色外扩，杜绝绿底渗色
+    known = alpha >= 128
+    if not known.any():
+        return frame
+    for _ in range(8):
+        acc = np.zeros_like(rgb)
+        cnt = np.zeros(alpha.shape, dtype=np.float32)
+        for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)):
+            k = np.roll(known, (dy, dx), axis=(0, 1))
+            c = np.roll(rgb, (dy, dx), axis=(0, 1))
+            acc += c * k[..., None]
+            cnt += k
+        new = (~known) & (cnt > 0)
+        if not new.any():
+            break
+        rgb[new] = acc[new] / cnt[new][..., None]
+        known = known | new
+    if not known.all():
+        fallback = rgb[known].mean(axis=0) if known.any() else np.zeros(3, dtype=np.float32)
+        rgb[~known] = fallback
+    out = arr.copy()
+    out[..., :3] = rgb.round().clip(0, 255).astype(np.uint8)
+    return Image.fromarray(out)
+
+
 def convert_action(pack, name, meta, out_path):
     if os.path.exists(out_path) and os.path.getsize(out_path) > 1000:
         return f'skip {out_path}'
@@ -133,6 +180,7 @@ def convert_action(pack, name, meta, out_path):
             col = i % cols
             row = i // cols
             frame = sheet.crop((col * fw, row * fh, (col + 1) * fw, (row + 1) * fh))
+            frame = clean_edge_colors(frame)
             proc.stdin.write(frame.tobytes())
         proc.stdin.close()
         err = proc.stderr.read()

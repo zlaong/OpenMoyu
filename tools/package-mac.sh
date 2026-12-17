@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# 在 macOS 上打包 OpenCodePet.app。
+# 在 macOS 上打包 OpenMoyu.app。
 # 依赖：已在本目录执行过 npm install（node_modules/electron/dist/Electron.app 存在），
 #       assets/anims 与 assets/skins 已生成。
 set -euo pipefail
 
-APP_NAME="OpenCodePet"
-DISPLAY_NAME="OpenCode 桌宠"
-BUNDLE_ID="com.zlaong.opencodepet"
+APP_NAME="OpenMoyu"
+DISPLAY_NAME="OpenMoyu"
+BUNDLE_ID="com.zlaong.openmoyu"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="$(/usr/local/bin/node -p "require('$ROOT/package.json').version" 2>/dev/null || node -p "require('$ROOT/package.json').version" 2>/dev/null || echo 0.2.0)"
@@ -32,7 +32,7 @@ mkdir -p "$APPDIR"
 cp "$ROOT/main.js" "$ROOT/preload.js" "$ROOT/package.json" "$ROOT/README.md" "$ROOT/THIRD_PARTY_NOTICES.md" "$APPDIR/"
 cp -R "$ROOT/renderer" "$ROOT/assets" "$APPDIR/"
 
-# 把可执行文件从 Electron 改名为 OpenCodePet，方便在活动监视器/进程列表里识别
+# 把可执行文件从 Electron 改名为 OpenMoyu，方便在活动监视器/进程列表里识别
 mv "$OUT/Contents/MacOS/Electron" "$OUT/Contents/MacOS/$APP_NAME"
 
 plist_set_in() {

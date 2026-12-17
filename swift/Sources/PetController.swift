@@ -16,6 +16,10 @@ final class PetController: NSObject, ObservableObject {
         "gpt": ("白龙娘", "GPT"),
         "gemini": ("猫娘", "Gemini"),
     ]
+    let menuBarLabels: [Mood: String] = [
+        .working: "干活", .thinking: "思考", .result: "整理", .waiting: "等你",
+        .success: "完成", .error: "出错", .idle: "空闲", .offline: "离线", .connecting: "连接",
+    ]
     let moodLabels: [Mood: String] = [
         .working: "干活中", .thinking: "思考中", .result: "整理中", .waiting: "等你",
         .success: "完成", .error: "出错", .idle: "空闲", .offline: "离线", .connecting: "连接中",
@@ -25,14 +29,24 @@ final class PetController: NSObject, ObservableObject {
     var config = PetConfig()
     var manifest = SkinManifest(skins: [:])
     let configURL: URL = {
-        let dir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/OpenCodePet", isDirectory: true)
+        let base = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support", isDirectory: true)
+        let dir = base.appendingPathComponent("OpenMoyu", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("config.json")
+        let target = dir.appendingPathComponent("config.json")
+        let legacy = base.appendingPathComponent("OpenCodePet/config.json")
+        if !FileManager.default.fileExists(atPath: target.path),
+           FileManager.default.fileExists(atPath: legacy.path) {
+            try? FileManager.default.copyItem(at: legacy, to: target)
+        }
+        return target
     }()
 
     // UI
     var statusItem: NSStatusItem?
+    var menuBarFrame = false
+    var menuBarTimer: Timer?
+    var menuBarMood: Mood?
     var petWindow: PetPanel?
     let petView = PetView(frame: NSRect(x: 0, y: 0, width: 360, height: 300))
     var settingsWindow: NSWindow?
@@ -45,6 +59,10 @@ final class PetController: NSObject, ObservableObject {
         var toolOpen: Int = 0
         var lastDelta: Double = 0
         var lastToolEnd: Double = 0
+        /// 当前正在执行的工具名（按开始顺序）
+        var openTools: [String] = []
+        /// 最近一次工具名，用于收尾窗口内保留图标
+        var lastToolName: String? = nil
     }
     struct ToolEvent { var name: String; var at: Double }
 
@@ -57,7 +75,6 @@ final class PetController: NSObject, ObservableObject {
     let T_FORCE_AFTER: Double = 3.0
     let T_ATOMIC: Double = 4.5
     let T_DEDUP: Double = 2.0
-    let T_QUIET_WAITING: Double = 9.0
     let T_SKIN_DEBOUNCE: Double = 1.2
 
     let toolNames: [String: String] = [
@@ -69,6 +86,8 @@ final class PetController: NSObject, ObservableObject {
 
     var sessionsMeta: [String: SessionMeta] = [:]
     var running = Set<String>()
+    /// 正在等用户确认/回答的会话（权限弹窗或表单提问）
+    var awaitingSessions = Set<String>()
     var sigs: [String: Sig] = [:]
     var toolStats: [String: [ToolEvent]] = [:]
     var doneDedup: [String: Double] = [:]
@@ -97,6 +116,7 @@ final class PetController: NSObject, ObservableObject {
     var pendingSkinSince: Double = 0
 
     var tickTimer: Timer?
+    var sseTask: Task<Void, Never>?
     var lastPublishKey: String = ""
     var lastPublishAt: Double = 0
     var lastState: RuntimeState?
@@ -145,7 +165,7 @@ final class PetController: NSObject, ObservableObject {
                 await syncSessionsMeta()
             }
         }
-        Task { @MainActor in
+        sseTask = Task { @MainActor in
             await runEventStream()
         }
         updateSettingsSnapshot()
@@ -154,6 +174,7 @@ final class PetController: NSObject, ObservableObject {
 
     func stop() {
         tickTimer?.invalidate()
+        sseTask?.cancel()
         if let m = globalMouseMonitor { NSEvent.removeMonitor(m) }
         if let m = localMouseMonitor { NSEvent.removeMonitor(m) }
     }
@@ -175,9 +196,84 @@ final class PetController: NSObject, ObservableObject {
         } else {
             config = PetConfig()
         }
+        if config.connectionMode != "custom" { config.connectionMode = "local" }
         if config.skinMode != "fixed" { config.skinMode = "auto" }
         if manifest.skins[config.skinId] == nil { config.skinId = "deepseek" }
         config.scale = min(1.8, max(0.6, config.scale))
+        saveConfig()
+    }
+
+    // MARK: - OpenCode 连接解析
+    struct ServerInfo {
+        let url: String
+        let password: String
+    }
+
+    func localServiceInfo() -> ServerInfo? {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let files = [
+            home.appendingPathComponent(".local/state/opencode/service.json"),
+            home.appendingPathComponent(".config/opencode/service.json"),
+        ]
+        for file in files {
+            guard let data = try? Data(contentsOf: file),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let password = obj["password"] as? String else { continue }
+            var url = (obj["url"] as? String) ?? "http://127.0.0.1:4096"
+            while url.hasSuffix("/") { url.removeLast() }
+            return ServerInfo(url: url, password: password)
+        }
+        return nil
+    }
+
+    func currentServer() throws -> ServerInfo {
+        if config.connectionMode == "local" {
+            guard let local = localServiceInfo() else {
+                throw NSError(domain: "OpenCode", code: -1, userInfo: [NSLocalizedDescriptionKey: "未检测到本地 OpenCode 服务，请确认 OpenCode 正在运行，或在设置里填写自定义地址"])
+            }
+            return local
+        }
+        var url = config.opencodeUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        while url.hasSuffix("/") { url.removeLast() }
+        if url.isEmpty {
+            throw NSError(domain: "OpenCode", code: -2, userInfo: [NSLocalizedDescriptionKey: "还没有填写 OpenCode 服务地址"])
+        }
+        let lower = url.lowercased()
+        if !lower.hasPrefix("http://") && !lower.hasPrefix("https://") {
+            throw NSError(domain: "OpenCode", code: -3, userInfo: [NSLocalizedDescriptionKey: "服务地址需要以 http:// 或 https:// 开头"])
+        }
+        return ServerInfo(url: url, password: config.opencodePassword)
+    }
+
+    func restartConnection() {
+        sseTask?.cancel()
+        sseTask = nil
+        sseConnected = false
+        connectErrors = 0
+        offlineError = nil
+        syncedOnce = false
+        running.removeAll()
+        sigs.removeAll()
+        toolStats.removeAll()
+        doneDedup.removeAll()
+        curTier = nil
+        cand = nil
+        candSince = 0
+        pending = nil
+        atomic = nil
+        currentMood = .connecting
+        moodSince = nowSec()
+        lastActiveSid = nil
+        lastActiveTitle = ""
+        lastActiveModel = ""
+        publishState(force: true)
+        Task { @MainActor in
+            await syncSessionsMeta()
+            await syncActive(force: true)
+        }
+        sseTask = Task { @MainActor in
+            await runEventStream()
+        }
     }
 
     func saveConfig() {
@@ -193,22 +289,18 @@ final class PetController: NSObject, ObservableObject {
     }
 
     // MARK: - 网络
-    func authHeader() -> String {
-        let raw = "opencode:\(config.opencodePassword)"
+    func authHeader(password: String) -> String {
+        let raw = "opencode:\(password)"
         return "Basic " + Data(raw.utf8).base64EncodedString()
     }
 
-    func ocURL(_ path: String) -> URL? {
-        let base = config.opencodeUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return URL(string: base + path)
-    }
-
     func ocGet(_ path: String, timeout: Double = 4) async throws -> Any {
-        guard let url = ocURL(path) else { throw NSError(domain: "OpenCode", code: -1) }
+        let server = try currentServer()
+        guard let url = URL(string: server.url + path) else { throw NSError(domain: "OpenCode", code: -1) }
         var req = URLRequest(url: url)
         req.timeoutInterval = timeout
         req.setValue("application/json", forHTTPHeaderField: "accept")
-        req.setValue(authHeader(), forHTTPHeaderField: "Authorization")
+        req.setValue(authHeader(password: server.password), forHTTPHeaderField: "Authorization")
         let (data, resp) = try await URLSession.shared.data(for: req)
         guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
             let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
@@ -228,6 +320,7 @@ final class PetController: NSObject, ObservableObject {
         offlineError = ns.localizedDescription
         if connectErrors >= 2 && !sseConnected {
             running.removeAll()
+            awaitingSessions.removeAll()
             sigs.removeAll()
             toolStats.removeAll()
             curTier = nil
@@ -274,8 +367,26 @@ final class PetController: NSObject, ObservableObject {
             let toRemove = running.filter { !activeIds.contains($0) }
             for sid in toRemove {
                 running.remove(sid)
+                awaitingSessions.remove(sid)
                 onCompletion(sid: sid, ok: true, now: now)
             }
+            // 轮询兜底：权限请求 / 表单提问挂起时，说明会话在等用户确认
+            var waiting = Set<String>()
+            if let pobj = try? await ocGet("/api/permission/request", timeout: 2.0) {
+                let proot = pobj as? [String: Any]
+                let plist = proot?["data"] as? [[String: Any]] ?? []
+                for item in plist {
+                    if let sid = item["sessionID"] as? String { waiting.insert(sid) }
+                }
+            }
+            for sid in activeIds {
+                if let fobj = try? await ocGet("/api/session/\(sid)/form", timeout: 2.0) {
+                    let froot = fobj as? [String: Any]
+                    let flist = froot?["data"] as? [[String: Any]] ?? []
+                    if !flist.isEmpty { waiting.insert(sid) }
+                }
+            }
+            awaitingSessions = waiting
             lastSyncOk = now
             syncedOnce = true
             if force { publishState(force: true) }
@@ -295,11 +406,12 @@ final class PetController: NSObject, ObservableObject {
         var backoff: UInt64 = 800_000_000
         while !Task.isCancelled {
             do {
-                guard let url = ocURL("/api/event") else { return }
+                let server = try currentServer()
+                guard let url = URL(string: server.url + "/api/event") else { return }
                 var req = URLRequest(url: url)
                 req.timeoutInterval = 3600
                 req.setValue("text/event-stream", forHTTPHeaderField: "accept")
-                req.setValue(authHeader(), forHTTPHeaderField: "Authorization")
+                req.setValue(authHeader(password: server.password), forHTTPHeaderField: "Authorization")
                 let (bytes, resp) = try await URLSession.shared.bytes(for: req)
                 guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
                     throw NSError(domain: "OpenCode", code: (resp as? HTTPURLResponse)?.statusCode ?? -1)
@@ -308,17 +420,12 @@ final class PetController: NSObject, ObservableObject {
                 backoff = 800_000_000
                 markOk()
                 Task { @MainActor in await syncActive(force: true) }
-                var dataLines: [String] = []
+                // OpenCode 的 SSE 每个事件是单行 JSON（data: {...}）。
+                // 注意 AsyncLineSequence 会跳过空行，不能等空行再派发，否则事件全丢。
                 for try await line in bytes.lines {
                     if line.hasPrefix("data:") {
                         let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-                        dataLines.append(payload)
-                    } else if line.trimmingCharacters(in: .whitespaces).isEmpty {
-                        if !dataLines.isEmpty {
-                            let payload = dataLines.joined(separator: "\n")
-                            dataLines.removeAll()
-                            handleEventPayload(payload)
-                        }
+                        if !payload.isEmpty { handleEventPayload(payload) }
                     }
                 }
                 sseConnected = false
@@ -343,10 +450,29 @@ final class PetController: NSObject, ObservableObject {
             Task { @MainActor in await syncActive(force: true) }
             return
         }
-        guard workTypes.contains(type) else { return }
         let d = obj["data"] as? [String: Any] ?? [:]
-        guard let sid = d["sessionID"] as? String else { return }
         let now = nowSec()
+        // 需要用户确认/回答的事件：单独处理，不走普通工作事件
+        if type == "permission.asked" || type == "form.created" {
+            if let sid = d["sessionID"] as? String {
+                awaitingSessions.insert(sid)
+                running.insert(sid)
+                _ = ensureSig(sid)
+                lastAnyActivity = now
+                updateLastActive(sid)
+                publishState(force: true)
+            }
+            return
+        }
+        if type == "permission.replied" || type == "form.replied" || type == "form.cancelled" {
+            if let sid = d["sessionID"] as? String {
+                awaitingSessions.remove(sid)
+                publishState(force: true)
+            }
+            return
+        }
+        guard workTypes.contains(type) else { return }
+        guard let sid = d["sessionID"] as? String else { return }
         if type == "session.execution.started" {
             running.insert(sid)
             _ = ensureSig(sid)
@@ -358,6 +484,7 @@ final class PetController: NSObject, ObservableObject {
             let ok = type == "session.execution.succeeded"
             let wasActive = running.contains(sid) || sigs[sid] != nil
             running.remove(sid)
+            awaitingSessions.remove(sid)
             if wasActive {
                 updateLastActive(sid)
                 onCompletion(sid: sid, ok: ok, now: now)
@@ -366,6 +493,7 @@ final class PetController: NSObject, ObservableObject {
         }
         if type == "session.execution.interrupted" {
             running.remove(sid)
+            awaitingSessions.remove(sid)
             sigs.removeValue(forKey: sid)
             return
         }
@@ -379,11 +507,19 @@ final class PetController: NSObject, ObservableObject {
         case "session.tool.input.started":
             s.toolOpen += 1
             let name = (d["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "tool"
+            s.openTools.append(name)
+            s.lastToolName = name
             var list = toolStats[sid] ?? []
             list.append(ToolEvent(name: name, at: now))
             toolStats[sid] = Array(list.suffix(30))
         case "session.tool.success", "session.tool.failed":
             s.toolOpen = max(0, s.toolOpen - 1)
+            let doneName = d["name"] as? String
+            if let n = doneName, let idx = s.openTools.lastIndex(of: n) {
+                s.openTools.remove(at: idx)
+            } else if !s.openTools.isEmpty {
+                s.openTools.removeLast()
+            }
             s.lastToolEnd = now
         default:
             break
@@ -409,6 +545,33 @@ final class PetController: NSObject, ObservableObject {
 
     func metaFor(_ sid: String) -> SessionMeta {
         sessionsMeta[sid] ?? SessionMeta()
+    }
+
+    /// 干活中图标区：只取“当前确实在执行工具”的会话。
+    /// 工具正在执行时用打开的工具名；刚结束 2.5 秒内保留收尾图标；思考中的会话不出图标。
+    func activeTasks(_ actives: [(sid: String, title: String, model: String, agent: String, at: Double)]) -> [ActiveTaskInfo] {
+        let now = nowSec()
+        var out: [ActiveTaskInfo] = []
+        for s in actives {
+            guard let sig = sigs[s.sid] else { continue }
+            let working = sig.toolOpen > 0 || (sig.lastToolEnd > 0 && now - sig.lastToolEnd < T_HOLD_WORKING)
+            if !working { continue }
+            guard let key = sig.openTools.last ?? sig.lastToolName else { continue }
+            let cnt = sig.openTools.isEmpty ? 1 : sig.openTools.filter { $0 == key }.count
+            out.append(ActiveTaskInfo(toolKey: key, toolCount: max(1, cnt), title: s.title.isEmpty ? "未命名会话" : s.title))
+        }
+        return out
+    }
+
+    /// 最近一次执行的工具原始名（用于气泡图标映射）
+    func latestToolName() -> String? {
+        let now = nowSec()
+        var best: (Double, String)?
+        for (_, list) in toolStats {
+            guard let last = list.last, now - last.at <= 90 else { continue }
+            if best == nil || last.at > best!.0 { best = (last.at, last.name) }
+        }
+        return best?.1
     }
 
     func toolLine() -> String? {
@@ -515,6 +678,8 @@ final class PetController: NSObject, ObservableObject {
     }
 
     func computeTarget(now: Double) -> Mood? {
+        // 等你确认优先级最高：只要有会话挂着权限/提问，就显示等你确认
+        if !awaitingSessions.isEmpty { return .waiting }
         var best: Mood?
         for sid in running {
             guard let d = derivedTier(sid, now: now) else { continue }
@@ -524,7 +689,6 @@ final class PetController: NSObject, ObservableObject {
         }
         if let b = best { return b }
         if !running.isEmpty {
-            if lastAnyActivity > 0 && now - lastAnyActivity > T_QUIET_WAITING { return .waiting }
             return .thinking
         }
         return nil
@@ -566,8 +730,10 @@ final class PetController: NSObject, ObservableObject {
         let title = top?.title ?? lastActiveTitle
         let model = top?.model ?? lastActiveModel
         let tool = mood == .working ? toolLine() : nil
+        let toolKey = mood == .working ? latestToolName() : nil
+        let tasks = mood == .working ? activeTasks(actives) : []
         return RuntimeState(
-            mood: mood, count: actives.count, title: title, model: model, tool: tool,
+            mood: mood, count: actives.count, title: title, model: model, tool: tool, toolKey: toolKey, tasks: tasks,
             activeModels: activeModels, skinId: effectiveSkinId, skinMode: config.skinMode,
             scale: config.scale, since: moodSince, error: offline ? (offlineError ?? "连接失败") : nil, now: now
         )
@@ -618,6 +784,14 @@ final class PetController: NSObject, ObservableObject {
             return
         }
         if curTier == nil {
+            curTier = pend
+            pending = nil
+            clipStart = now
+            publishState(force: true)
+            return
+        }
+        // 开始跑工具时优先立刻切到“干活中”，不用等满 DWELL
+        if pend == .working || pend == .waiting {
             curTier = pend
             pending = nil
             clipStart = now
@@ -778,13 +952,12 @@ final class PetController: NSObject, ObservableObject {
             NotificationCenter.default.removeObserver(obs)
             clipObserver = nil
         }
-        currentPlayer?.pause()
         let item = AVPlayerItem(url: url)
         let player = AVPlayer(playerItem: item)
         player.isMuted = true
         player.actionAtItemEnd = loop ? .none : .pause
-        petView.playerLayer.player = player
         currentPlayer = player
+        petView.presentPlayer(player)
         player.play()
         if loop {
             clipObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
@@ -805,6 +978,62 @@ final class PetController: NSObject, ObservableObject {
     }
 
     // MARK: - 配置修改（设置窗口调用）
+    func setConnectionMode(_ mode: String) {
+        guard mode == "local" || mode == "custom" else { return }
+        guard config.connectionMode != mode else { return }
+        config.connectionMode = mode
+        saveConfig()
+        restartConnection()
+        updateSettingsSnapshot()
+    }
+
+    func applyCustomConnection(url: String, password: String) {
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let changed = config.connectionMode != "custom" || config.opencodeUrl != trimmed || config.opencodePassword != password
+        config.connectionMode = "custom"
+        config.opencodeUrl = trimmed
+        config.opencodePassword = password
+        saveConfig()
+        if changed { restartConnection() }
+        updateSettingsSnapshot()
+    }
+
+    func testConnection(mode: String, url: String, password: String) async -> String {
+        do {
+            let server: ServerInfo
+            if mode == "local" {
+                guard let local = localServiceInfo() else { return "未检测到本地 OpenCode 服务" }
+                server = local
+            } else {
+                var u = url.trimmingCharacters(in: .whitespacesAndNewlines)
+                while u.hasSuffix("/") { u.removeLast() }
+                if u.isEmpty { return "请先填写服务地址" }
+                let lower = u.lowercased()
+                if !lower.hasPrefix("http://") && !lower.hasPrefix("https://") {
+                    return "地址需要以 http:// 或 https:// 开头"
+                }
+                server = ServerInfo(url: u, password: password)
+            }
+            guard let infoURL = URL(string: server.url + "/api/info") else { return "服务地址格式不正确" }
+            var req = URLRequest(url: infoURL)
+            req.timeoutInterval = 4
+            req.setValue("application/json", forHTTPHeaderField: "accept")
+            req.setValue(authHeader(password: server.password), forHTTPHeaderField: "Authorization")
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+                return "连接失败：HTTP \(code)"
+            }
+            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let version = (obj?["version"] as? String).map { " v\($0)" } ?? ""
+            return "连接成功\(version) · \(server.url)"
+        } catch {
+            let msg = (error as NSError).localizedDescription
+            if error is CancellationError { return "测试超时" }
+            return "连接失败：\(msg)"
+        }
+    }
+
     func setSkinMode(_ mode: String) {
         guard mode == "auto" || mode == "fixed" else { return }
         config.skinMode = mode
@@ -875,6 +1104,13 @@ final class PetController: NSObject, ObservableObject {
 
     func updateSettingsSnapshot(state st: RuntimeState? = nil) {
         var snap = SettingsSnapshot()
+        let local = localServiceInfo()
+        snap.connectionMode = config.connectionMode
+        snap.customUrl = config.opencodeUrl
+        snap.customPassword = config.opencodePassword
+        snap.tokenHubUrl = config.tokenHubUrl
+        snap.localAvailable = local != nil
+        snap.localUrl = local?.url ?? ""
         snap.skinMode = config.skinMode
         snap.skinId = config.skinId
         snap.effectiveSkinId = effectiveSkinId
@@ -996,43 +1232,48 @@ final class PetController: NSObject, ObservableObject {
 
     func createStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        let img = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { _ in
-            NSColor.black.setFill()
-            // 小鱼剪影（template 模式自动适配深浅色菜单栏）
-            let body = NSBezierPath(ovalIn: NSRect(x: 2, y: 4.5, width: 9.5, height: 7))
-            body.fill()
-            let tail = NSBezierPath()
-            tail.move(to: NSPoint(x: 11, y: 8))
-            tail.line(to: NSPoint(x: 14.6, y: 4.2))
-            tail.line(to: NSPoint(x: 14.6, y: 11.8))
-            tail.close()
-            tail.fill()
-            let fin = NSBezierPath()
-            fin.move(to: NSPoint(x: 6, y: 10.6))
-            fin.line(to: NSPoint(x: 8, y: 14.2))
-            fin.line(to: NSPoint(x: 9.6, y: 10.6))
-            fin.close()
-            fin.fill()
-            return true
-        }
-        img.isTemplate = true
-        item.button?.image = img
         item.button?.imagePosition = .imageLeading
-        item.button?.title = " 连接中"
         statusItem = item
         refreshTray(state: lastState)
+    }
+
+    /// 干活中、等你确认需要动画；其余状态静止
+    func syncMenuBarAnimation(_ mood: Mood) {
+        guard mood == .working || mood == .waiting else {
+            menuBarTimer?.invalidate()
+            menuBarTimer = nil
+            menuBarMood = nil
+            menuBarFrame = false
+            return
+        }
+        if menuBarTimer != nil && menuBarMood == mood { return }
+        menuBarTimer?.invalidate()
+        menuBarMood = mood
+        menuBarFrame = false
+        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            self.menuBarFrame.toggle()
+            self.statusItem?.button?.image = MenuBarIcon.image(mood, frame: self.menuBarFrame)
+        }
+        RunLoop.main.add(t, forMode: .common)
+        menuBarTimer = t
     }
 
     func refreshTray(state st: RuntimeState?) {
         guard let item = statusItem else { return }
         let mood = st?.mood ?? .connecting
         let label = moodLabels[mood] ?? "连接中"
+        let shortLabel = menuBarLabels[mood] ?? "连接"
         let login = isLoginAtStartup()
         let modelsLine = (st?.activeModels ?? []).map { $0.modelLabel.isEmpty ? $0.label : $0.modelLabel }.joined(separator: "、")
-        let menuKey = [label, st?.title ?? "", st?.model ?? "", st?.tool ?? "", "\(st?.activeModels.count ?? 0)", "\(st?.count ?? 0)", effectiveSkinId, config.skinMode, "\(config.petVisible)", "\(config.alwaysOnTop)", "\(login)", modelsLine].joined(separator: "|")
-        item.button?.title = " " + label
+        let menuKey = [label, st?.title ?? "", st?.model ?? "", st?.tool ?? "", "\(st?.activeModels.count ?? 0)", "\(st?.count ?? 0)", effectiveSkinId, config.skinMode, "\(config.petVisible)", "\(config.alwaysOnTop)", "\(login)", modelsLine, config.tokenHubUrl].joined(separator: "|")
+        item.button?.title = " " + shortLabel
+        if menuBarMood != mood || menuBarTimer == nil {
+            item.button?.image = MenuBarIcon.image(mood, frame: false)
+        }
+        syncMenuBarAnimation(mood)
         let detail = (st?.title ?? "").isEmpty ? "" : " · " + shortTitle(st?.title ?? "", 40)
-        item.button?.toolTip = "OpenCode 桌宠 · \(label)\(detail)" + ((st?.tool ?? "").isEmpty ? "" : " · \(st?.tool ?? "")")
+        item.button?.toolTip = "OpenMoyu · \(label)\(detail)" + ((st?.tool ?? "").isEmpty ? "" : " · \(st?.tool ?? "")")
         if menuKey == lastMenuKey { return }
         lastMenuKey = menuKey
 
@@ -1042,7 +1283,7 @@ final class PetController: NSObject, ObservableObject {
             it.isEnabled = false
             menu.addItem(it)
         }
-        addHeader("OpenCode 桌宠 · \(label)")
+        addHeader("OpenMoyu · \(label)")
         if let t = st?.title, !t.isEmpty { addHeader("会话：\(shortTitle(t, 30))") }
         if let m = st?.model, !m.isEmpty { addHeader("模型：\(m)") }
         if let tool = st?.tool, !tool.isEmpty { addHeader("在做什么：\(shortTitle(tool, 30))") }
@@ -1069,9 +1310,11 @@ final class PetController: NSObject, ObservableObject {
         menu.addItem(resetItem)
         menu.addItem(.separator())
 
-        let hub = NSMenuItem(title: "打开 Token Hub 看板", action: #selector(openTokenHubAction), keyEquivalent: "")
-        hub.target = self
-        menu.addItem(hub)
+        if !config.tokenHubUrl.isEmpty {
+            let hub = NSMenuItem(title: "打开 Token Hub 看板", action: #selector(openTokenHubAction), keyEquivalent: "")
+            hub.target = self
+            menu.addItem(hub)
+        }
 
         let loginItem = NSMenuItem(title: "开机自动启动", action: #selector(toggleLoginAction), keyEquivalent: "")
         loginItem.target = self
@@ -1083,7 +1326,7 @@ final class PetController: NSObject, ObservableObject {
         menu.addItem(refreshItem)
         menu.addItem(.separator())
 
-        let quit = NSMenuItem(title: "退出 OpenCode 桌宠", action: #selector(quitAction), keyEquivalent: "")
+        let quit = NSMenuItem(title: "退出 OpenMoyu", action: #selector(quitAction), keyEquivalent: "")
         quit.target = self
         menu.addItem(quit)
         item.menu = menu
@@ -1099,7 +1342,7 @@ final class PetController: NSObject, ObservableObject {
     @objc func toggleAlwaysOnTopAction() { setAlwaysOnTop(!config.alwaysOnTop) }
     @objc func resetPositionAction() { resetPosition() }
     @objc func openTokenHubAction() {
-        if let url = URL(string: "http://100.97.195.80:5600") { NSWorkspace.shared.open(url) }
+        if let url = URL(string: config.tokenHubUrl), !config.tokenHubUrl.isEmpty { NSWorkspace.shared.open(url) }
     }
     @objc func toggleLoginAction() { setLoginAtStartup(!isLoginAtStartup()) }
     @objc func refreshNowAction() {
@@ -1123,8 +1366,8 @@ final class PetController: NSObject, ObservableObject {
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 430, height: 650), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-        w.title = "OpenCode 桌宠 · 设置"
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 430, height: 760), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        w.title = "OpenMoyu · 设置"
         w.isReleasedWhenClosed = false
         w.center()
         w.appearance = NSAppearance(named: .darkAqua)

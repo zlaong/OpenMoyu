@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('petAPI', {
 contextBridge.exposeInMainWorld('settingsAPI', {
   get: () => ipcRenderer.invoke('settings:get'),
   update: (patch) => ipcRenderer.invoke('settings:update', patch),
+  testConnection: (patch) => ipcRenderer.invoke('settings:test-connection', patch),
   onState: (callback) => {
     const listener = (_event, state) => callback(state)
     ipcRenderer.on('settings:state', listener)

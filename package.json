@@ -1,9 +1,9 @@
 {
-  "name": "opencode-pet",
-  "productName": "OpenCodePet",
+  "name": "openmoyu",
+  "productName": "OpenMoyu",
   "version": "0.2.0",
   "private": true,
-  "description": "OpenCode 桌宠：菜单栏状态 + 多角色桌面宠物",
+  "description": "OpenMoyu：你的 AI 娘桌面摸鱼伴侣，菜单栏状态 + 多角色桌面宠物",
   "main": "main.js",
   "scripts": {
     "start": "electron .",

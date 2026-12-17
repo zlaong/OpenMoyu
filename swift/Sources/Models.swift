@@ -8,8 +8,10 @@ struct PetPos: Codable {
 }
 
 struct PetConfig: Codable {
-    var opencodeUrl: String = "http://100.97.195.80:4096"
-    var opencodePassword: String = "opencodezlaong"
+    var connectionMode: String = "local"
+    var opencodeUrl: String = ""
+    var opencodePassword: String = ""
+    var tokenHubUrl: String = ""
     var petVisible: Bool = true
     var alwaysOnTop: Bool = true
     var pos: PetPos? = nil
@@ -18,15 +20,25 @@ struct PetConfig: Codable {
     var scale: Double = 1.0
 
     enum CodingKeys: String, CodingKey {
-        case opencodeUrl, opencodePassword, petVisible, alwaysOnTop, pos, skinMode, skinId, scale
+        case connectionMode, opencodeUrl, opencodePassword, tokenHubUrl, petVisible, alwaysOnTop, pos, skinMode, skinId, scale
     }
 
     init() {}
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        opencodeUrl = try c.decodeIfPresent(String.self, forKey: .opencodeUrl) ?? "http://100.97.195.80:4096"
-        opencodePassword = try c.decodeIfPresent(String.self, forKey: .opencodePassword) ?? "opencodezlaong"
+        let savedUrl = try c.decodeIfPresent(String.self, forKey: .opencodeUrl)
+        let savedPwd = try c.decodeIfPresent(String.self, forKey: .opencodePassword)
+        let savedMode = try c.decodeIfPresent(String.self, forKey: .connectionMode)
+        if let m = savedMode, m == "local" || m == "custom" {
+            connectionMode = m
+        } else {
+            // 旧版本没连接模式：填过远程地址/密码的按自定义，否则默认本地
+            connectionMode = ((savedUrl ?? "").isEmpty && (savedPwd ?? "").isEmpty) ? "local" : "custom"
+        }
+        opencodeUrl = (savedUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        opencodePassword = savedPwd ?? ""
+        tokenHubUrl = (try c.decodeIfPresent(String.self, forKey: .tokenHubUrl) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         petVisible = try c.decodeIfPresent(Bool.self, forKey: .petVisible) ?? true
         alwaysOnTop = try c.decodeIfPresent(Bool.self, forKey: .alwaysOnTop) ?? true
         pos = try c.decodeIfPresent(PetPos.self, forKey: .pos)
@@ -83,6 +95,13 @@ struct SkinOption: Identifiable, Equatable {
     let modelLabel: String
 }
 
+/// 头顶状态栏里的一个任务位：当前动作的工具原始名、同类动作次数、会话标题
+struct ActiveTaskInfo: Equatable {
+    var toolKey: String
+    var toolCount: Int
+    var title: String
+}
+
 struct ActiveModelInfo: Equatable {
     var skinId: String
     var label: String
@@ -101,6 +120,8 @@ struct RuntimeState {
     var title: String
     var model: String
     var tool: String?
+    var toolKey: String?
+    var tasks: [ActiveTaskInfo]
     var activeModels: [ActiveModelInfo]
     var skinId: String
     var skinMode: String
@@ -111,6 +132,12 @@ struct RuntimeState {
 }
 
 struct SettingsSnapshot: Equatable {
+    var connectionMode: String = "local"
+    var customUrl: String = ""
+    var customPassword: String = ""
+    var tokenHubUrl: String = ""
+    var localAvailable: Bool = false
+    var localUrl: String = ""
     var skinMode: String = "auto"
     var skinId: String = "deepseek"
     var effectiveSkinId: String = "deepseek"

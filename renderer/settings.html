@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>OpenCode 桌宠 · 设置</title>
+<title>OpenMoyu · 设置</title>
 <style>
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: #0f1726; color: #eef4ff; font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif; }
-  body { padding: 18px 22px 16px; display: flex; flex-direction: column; gap: 12px; }
+  body { padding: 18px 22px 16px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
   h1 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: .02em; }
   .sub { margin-top: 2px; font-size: 12px; color: #9db0cb; }
   .card { background: #172235; border: 1px solid rgba(255,255,255,.09); border-radius: 14px; padding: 14px 16px; }
@@ -21,6 +21,15 @@
     background: #0f1726; color: #eef4ff; font: inherit; font-size: 13px;
   }
   select:disabled { opacity: .4; }
+  input[type="text"], input[type="password"] {
+    width: 100%; margin-top: 4px; padding: 8px 10px; border-radius: 9px; border: 1px solid rgba(255,255,255,.14);
+    background: #0f1726; color: #eef4ff; font: inherit; font-size: 13px;
+  }
+  input[type="text"]:disabled, input[type="password"]:disabled { opacity: .4; }
+  .field-label { display: block; font-size: 12px; color: #c6d6ee; margin-top: 8px; }
+  .conn-actions { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+  .test-ok { color: #4ade80; }
+  .test-err { color: #f87171; }
   .hint { font-size: 11px; color: #8ea3c4; line-height: 1.5; margin-top: 6px; }
   .active { display: flex; flex-wrap: wrap; gap: 6px; min-height: 24px; }
   .pill { font-size: 11px; padding: 3px 9px; border-radius: 999px; background: rgba(105,200,255,.15); color: #a8dcff; border: 1px solid rgba(105,200,255,.25); }
@@ -41,8 +50,30 @@
 </head>
 <body>
   <div>
-    <h1>OpenCode 桌宠 · 设置</h1>
+    <h1>OpenMoyu · 设置</h1>
     <div class="sub" id="currentLine">当前形象：蓝毛小女仆</div>
+  </div>
+
+  <div class="card">
+    <div class="section-title">OpenCode 服务</div>
+    <div class="radio-row">
+      <label class="radio"><input type="radio" name="connectionMode" value="local" /> 本地 OpenCode（自动检测本机服务）</label>
+      <label class="radio"><input type="radio" name="connectionMode" value="custom" /> 自定义 / 远程服务</label>
+    </div>
+    <div class="hint" id="localHint">正在检测本地 OpenCode 服务…</div>
+    <div id="customFields">
+      <label class="field-label">服务地址
+        <input id="urlInput" type="text" placeholder="http://127.0.0.1:4096" autocomplete="off" spellcheck="false" />
+      </label>
+      <label class="field-label">服务密码
+        <input id="pwdInput" type="password" placeholder="OPENCODE_SERVER_PASSWORD（没有可留空）" autocomplete="off" />
+      </label>
+      <div class="conn-actions">
+        <button id="saveConnBtn" type="button">保存并应用</button>
+        <button id="testBtn" type="button">测试连接</button>
+      </div>
+    </div>
+    <div class="hint" id="testResult"></div>
   </div>
 
   <div class="card">
@@ -90,8 +121,19 @@
   const modeHint = document.getElementById('modeHint')
   const closeBtn = document.getElementById('closeBtn')
 
+  const connRadios = [...document.querySelectorAll('input[name="connectionMode"]')]
+  const localHint = document.getElementById('localHint')
+  const customFields = document.getElementById('customFields')
+  const urlInput = document.getElementById('urlInput')
+  const pwdInput = document.getElementById('pwdInput')
+  const saveConnBtn = document.getElementById('saveConnBtn')
+  const testBtn = document.getElementById('testBtn')
+  const testResult = document.getElementById('testResult')
+
   let skins = []
   let scaleDragging = false
+  let connDirty = false
+  let currentConnMode = 'local'
 
   function skinLabel(id) {
     const s = skins.find((x) => x.id === id)
@@ -110,6 +152,21 @@
         select.appendChild(opt)
       }
     }
+    // OpenCode 服务连接
+    currentConnMode = state.connectionMode || 'local'
+    for (const r of connRadios) r.checked = r.value === currentConnMode
+    const isCustom = currentConnMode === 'custom'
+    if (!state.localAvailable) {
+      localHint.textContent = '未检测到本地 OpenCode 服务；请确认 OpenCode 正在运行，或改用自定义 / 远程服务。'
+    } else {
+      localHint.textContent = `已检测到本地服务：${state.localUrl}`
+    }
+    urlInput.disabled = !isCustom
+    pwdInput.disabled = !isCustom
+    saveConnBtn.disabled = !isCustom
+    if (!connDirty && document.activeElement !== urlInput) urlInput.value = state.customUrl || ''
+    if (!connDirty && document.activeElement !== pwdInput) pwdInput.value = state.customPassword || ''
+
     for (const r of radios) r.checked = r.value === state.skinMode
     select.value = state.skinId
     select.disabled = state.skinMode !== 'fixed'
@@ -142,6 +199,48 @@
       scaleVal.textContent = `${pct}%`
     }
   }
+
+  for (const r of connRadios) {
+    r.addEventListener('change', () => {
+      if (!r.checked) return
+      connDirty = false
+      testResult.textContent = ''
+      testResult.className = ''
+      const patch = r.value === 'custom'
+        ? { connectionMode: 'custom', opencodeUrl: urlInput.value.trim(), opencodePassword: pwdInput.value }
+        : { connectionMode: 'local' }
+      api.update(patch).then(render).catch(() => {})
+    })
+  }
+  urlInput.addEventListener('input', () => { connDirty = true })
+  pwdInput.addEventListener('input', () => { connDirty = true })
+  saveConnBtn.addEventListener('click', () => {
+    connDirty = false
+    testResult.textContent = ''
+    testResult.className = ''
+    api.update({
+      connectionMode: 'custom',
+      opencodeUrl: urlInput.value.trim(),
+      opencodePassword: pwdInput.value,
+    }).then(render).catch(() => {})
+  })
+  testBtn.addEventListener('click', async () => {
+    const mode = currentConnMode === 'custom' ? 'custom' : 'local'
+    testResult.textContent = '测试中…'
+    testResult.className = 'hint'
+    try {
+      const res = await api.testConnection({
+        connectionMode: mode,
+        opencodeUrl: urlInput.value.trim(),
+        opencodePassword: pwdInput.value,
+      })
+      testResult.textContent = res.message || (res.ok ? '连接成功' : '连接失败')
+      testResult.className = 'hint ' + (res.ok ? 'test-ok' : 'test-err')
+    } catch (err) {
+      testResult.textContent = '测试失败：' + (err.message || err)
+      testResult.className = 'hint test-err'
+    }
+  })
 
   for (const r of radios) {
     r.addEventListener('change', () => {

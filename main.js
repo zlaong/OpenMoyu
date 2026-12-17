@@ -1,11 +1,14 @@
 const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, screen, shell } = require('electron')
 const path = require('node:path')
 const fs = require('node:fs')
+const os = require('node:os')
 const { execFile } = require('node:child_process')
 
 const DEFAULT_CONFIG = {
-  opencodeUrl: 'http://100.97.195.80:4096',
-  opencodePassword: 'opencodezlaong',
+  connectionMode: 'local',
+  opencodeUrl: '',
+  opencodePassword: '',
+  tokenHubUrl: '',
   petVisible: true,
   alwaysOnTop: true,
   pos: null,
@@ -38,7 +41,6 @@ const T = {
   FORCE_AFTER: 3000,
   ATOMIC: 4500,
   DEDUP: 2000,
-  QUIET_WAITING: 9000,
 }
 
 const TOOL_NAMES = {
@@ -79,10 +81,12 @@ let quitting = false
 // ---------- 运行状态 ----------
 const sessionsMeta = new Map() // sid -> { title, model, agent }
 const running = new Set()
+const awaitingSessions = new Set()
 const sig = new Map() // sid -> { toolOpen, lastDelta, lastToolEnd }
 const toolStats = new Map() // sid -> [{ name, at }]
 const doneDedup = new Map()
 
+let sseAbortController = null
 let sseConnected = false
 let syncedOnce = false
 let connectErrors = 0
@@ -131,6 +135,18 @@ function configFile() {
   return path.join(app.getPath('userData'), 'config.json')
 }
 
+function migrateLegacyConfig() {
+  try {
+    const target = configFile()
+    if (fs.existsSync(target)) return
+    const legacy = path.join(app.getPath('appData'), 'OpenCodePet', 'config.json')
+    if (fs.existsSync(legacy)) {
+      fs.mkdirSync(path.dirname(target), { recursive: true })
+      fs.copyFileSync(legacy, target)
+    }
+  } catch {}
+}
+
 function logError(message) {
   try {
     fs.appendFileSync(path.join(app.getPath('userData'), 'error.log'), `[${new Date().toISOString()}] ${message}\n`)
@@ -138,6 +154,10 @@ function logError(message) {
 }
 
 function normalizeConfig() {
+  if (config.connectionMode !== 'custom') config.connectionMode = 'local'
+  config.opencodeUrl = typeof config.opencodeUrl === 'string' ? config.opencodeUrl.trim() : ''
+  config.opencodePassword = typeof config.opencodePassword === 'string' ? config.opencodePassword : ''
+  config.tokenHubUrl = typeof config.tokenHubUrl === 'string' ? config.tokenHubUrl.trim() : ''
   if (config.skinMode !== 'fixed') config.skinMode = 'auto'
   if (!SKINS[config.skinId]) config.skinId = 'deepseek'
   const s = Number(config.scale)
@@ -145,15 +165,87 @@ function normalizeConfig() {
 }
 
 function loadConfig() {
+  migrateLegacyConfig()
+  let migrated = false
   try {
     const saved = JSON.parse(fs.readFileSync(configFile(), 'utf8'))
     config = { ...DEFAULT_CONFIG, ...saved }
+    // 旧版本没有 connectionMode：填过远程地址/密码的当自定义，否则用本地服务
+    if (!saved.connectionMode) {
+      config.connectionMode = (saved.opencodeUrl || saved.opencodePassword) ? 'custom' : 'local'
+      migrated = true
+    }
     delete config.apiUrl
   } catch {
     config = { ...DEFAULT_CONFIG }
   }
   normalizeConfig()
   effectiveSkinId = config.skinMode === 'fixed' ? config.skinId : 'deepseek'
+  if (migrated) saveConfig()
+}
+
+function localServiceFileCandidates() {
+  const home = os.homedir()
+  return [
+    path.join(home, '.local', 'state', 'opencode', 'service.json'),
+    path.join(home, '.config', 'opencode', 'service.json'),
+  ]
+}
+
+/** 自动检测本机 OpenCode 后台服务（service.json 由 OpenCode 自己维护） */
+function localServiceInfo() {
+  for (const file of localServiceFileCandidates()) {
+    try {
+      const data = JSON.parse(fs.readFileSync(file, 'utf8'))
+      if (data && typeof data.password === 'string') {
+        const url = typeof data.url === 'string' && data.url ? data.url : 'http://127.0.0.1:4096'
+        return { url: url.replace(/\/+$/, ''), password: data.password }
+      }
+    } catch {}
+  }
+  return null
+}
+
+/** 解析当前生效的 OpenCode 服务地址与密码 */
+function currentServer() {
+  if (config.connectionMode === 'local') {
+    const local = localServiceInfo()
+    if (!local) throw new Error('未检测到本地 OpenCode 服务，请确认 OpenCode 正在运行，或在设置里填写自定义地址')
+    return local
+  }
+  const url = (config.opencodeUrl || '').trim().replace(/\/+$/, '')
+  if (!url) throw new Error('还没有填写 OpenCode 服务地址')
+  if (!/^https?:\/\//i.test(url)) throw new Error('服务地址需要以 http:// 或 https:// 开头')
+  return { url, password: config.opencodePassword || '' }
+}
+
+function restartConnection() {
+  if (sseAbortController) {
+    try { sseAbortController.abort() } catch {}
+    sseAbortController = null
+  }
+  sseConnected = false
+  connectErrors = 0
+  offlineError = null
+  syncedOnce = false
+  running.clear()
+  awaitingSessions.clear()
+  sig.clear()
+  toolStats.clear()
+  doneDedup.clear()
+  curTier = null
+  cand = null
+  candSince = 0
+  pending = null
+  atomic = null
+  currentMood = 'connecting'
+  moodSince = Date.now()
+  lastActiveSid = null
+  lastActiveTitle = ''
+  lastActiveModel = ''
+  publishState(true)
+  void syncSessionsMeta()
+  void syncActive(true)
 }
 
 function saveConfig() {
@@ -198,8 +290,19 @@ function toolLine() {
     .join('、')
 }
 
+function latestToolName() {
+  const now = Date.now()
+  let best = null
+  for (const [, list] of toolStats) {
+    const last = list.length ? list[list.length - 1] : null
+    if (!last || now - last.at > 90_000) continue
+    if (!best || last.at > best.at) best = last
+  }
+  return best ? best.name : null
+}
+
 function ensureSig(sid) {
-  if (!sig.has(sid)) sig.set(sid, { toolOpen: 0, lastDelta: 0, lastToolEnd: 0 })
+  if (!sig.has(sid)) sig.set(sid, { toolOpen: 0, lastDelta: 0, lastToolEnd: 0, openTools: [], lastToolName: null })
   return sig.get(sid)
 }
 
@@ -288,6 +391,7 @@ function derivedTier(sid, now) {
 }
 
 function computeTarget(now) {
+  if (awaitingSessions.size) return 'waiting'
   let best = null
   for (const sid of running) {
     const d = derivedTier(sid, now)
@@ -297,7 +401,6 @@ function computeTarget(now) {
   }
   if (best) return best
   if (running.size) {
-    if (lastAnyActivity && now - lastAnyActivity > T.QUIET_WAITING) return 'waiting'
     return 'thinking'
   }
   return null
@@ -340,6 +443,19 @@ function buildState(now) {
   const title = top?.title || lastActiveTitle || ''
   const model = top?.model || lastActiveModel || ''
   const tool = mood === 'working' ? toolLine() : null
+  const toolKey = mood === 'working' ? latestToolName() : null
+  // 干活中图标区：只取当前确实在执行工具的会话；思考中的会话不出图标
+  const tasks = mood === 'working' ? actives.reduce((acc, s) => {
+    const sg = sig.get(s.sid)
+    if (!sg) return acc
+    const working = sg.toolOpen > 0 || (sg.lastToolEnd > 0 && now - sg.lastToolEnd < T.HOLD_WORKING)
+    if (!working) return acc
+    const key = (sg.openTools && sg.openTools.length ? sg.openTools[sg.openTools.length - 1] : null) || sg.lastToolName
+    if (!key) return acc
+    const count = sg.openTools && sg.openTools.length ? sg.openTools.filter((n) => n === key).length : 1
+    acc.push({ toolKey: key, toolCount: Math.max(1, count), title: s.title || '未命名会话' })
+    return acc
+  }, []) : []
 
   return {
     mood,
@@ -347,6 +463,8 @@ function buildState(now) {
     title,
     model,
     tool,
+    toolKey,
+    tasks,
     sessions: actives.slice(0, 4).map((s) => ({ title: s.title, model: s.model, agent: s.agent })),
     activeModels,
     skinId: effectiveSkinId,
@@ -376,7 +494,14 @@ function publishState(force = false) {
 
 function settingsPayload() {
   const s = latestState
+  const local = localServiceInfo()
   return {
+    connectionMode: config.connectionMode,
+    customUrl: config.opencodeUrl,
+    customPassword: config.opencodePassword,
+    tokenHubUrl: config.tokenHubUrl || '',
+    localAvailable: Boolean(local),
+    localUrl: local ? local.url : '',
     skinMode: config.skinMode,
     skinId: config.skinId,
     effectiveSkinId,
@@ -406,17 +531,17 @@ function refreshTray() {
   const label = MOOD_LABEL[mood] || mood
   tray.setTitle(` ${label}`)
   const detail = s.title ? ` · ${shortTitle(s.title, 40)}` : ''
-  tray.setToolTip(`OpenCode 桌宠 · ${label}${detail}${s.tool ? ` · ${s.tool}` : ''}`)
+  tray.setToolTip(`OpenMoyu · ${label}${detail}${s.tool ? ` · ${s.tool}` : ''}`)
 
   const loginAtStartup = Boolean(app.getLoginItemSettings().openAtLogin)
   const skinLabel = (SKINS[effectiveSkinId] || SKINS.deepseek).label
   const activeModels = s.activeModels || []
   const modelsLine = activeModels.map((m) => m.modelLabel || m.label).join('、')
-  const menuKey = [mood, s.title, s.model, s.tool, s.count, s.error, config.petVisible, config.alwaysOnTop, loginAtStartup, effectiveSkinId, config.skinMode, modelsLine].join('|')
+  const menuKey = [mood, s.title, s.model, s.tool, s.count, s.error, config.petVisible, config.alwaysOnTop, loginAtStartup, effectiveSkinId, config.skinMode, modelsLine, config.tokenHubUrl].join('|')
   if (menuKey === lastMenuKey) return
   lastMenuKey = menuKey
 
-  const header = [`OpenCode 桌宠 · ${label}`]
+  const header = [`OpenMoyu · ${label}`]
   if (s.title) header.push(`会话：${shortTitle(s.title, 30)}`)
   if (s.model) header.push(`模型：${s.model}`)
   if (s.tool) header.push(`在做什么：${shortTitle(s.tool, 30)}`)
@@ -445,7 +570,7 @@ function refreshTray() {
       },
       { label: '回到默认位置（右下角）', click: () => resetPetPosition() },
       { type: 'separator' },
-      { label: '打开 Token Hub 看板', click: () => shell.openExternal('http://100.97.195.80:5600') },
+      ...(config.tokenHubUrl ? [{ label: '打开 Token Hub 看板', click: () => shell.openExternal(config.tokenHubUrl) }] : []),
       {
         label: '开机自动启动',
         type: 'checkbox',
@@ -454,7 +579,7 @@ function refreshTray() {
       },
       { label: '立即刷新状态', click: () => void syncActive(true) },
       { type: 'separator' },
-      { label: '退出 OpenCode 桌宠', role: 'quit' },
+      { label: '退出 OpenMoyu', role: 'quit' },
     ]),
   )
 }
@@ -551,11 +676,11 @@ function openSettingsWindow() {
   }
   settingsWin = new BrowserWindow({
     width: 430,
-    height: 650,
+    height: 760,
     resizable: false,
     maximizable: false,
     minimizable: false,
-    title: 'OpenCode 桌宠 · 设置',
+    title: 'OpenMoyu · 设置',
     backgroundColor: '#101827',
     show: false,
     webPreferences: {
@@ -651,18 +776,19 @@ function createPetWindow() {
 }
 
 // ---------- OpenCode 连接 ----------
-function authHeader() {
-  return `Basic ${Buffer.from(`opencode:${config.opencodePassword || ''}`).toString('base64')}`
+function authHeader(password) {
+  return `Basic ${Buffer.from(`opencode:${password || ''}`).toString('base64')}`
 }
 
 async function ocGet(path, timeoutMs = 4000) {
+  const server = currentServer()
   const ac = new AbortController()
   const timer = setTimeout(() => ac.abort(), timeoutMs)
   try {
-    const res = await fetch(`${config.opencodeUrl.replace(/\/$/, '')}${path}`, {
+    const res = await fetch(`${server.url}${path}`, {
       signal: ac.signal,
       cache: 'no-store',
-      headers: { accept: 'application/json', authorization: authHeader() },
+      headers: { accept: 'application/json', authorization: authHeader(server.password) },
     })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     return await res.json()
@@ -703,9 +829,26 @@ async function syncActive(force = false) {
     for (const sid of [...running]) {
       if (!activeIds.has(sid)) {
         running.delete(sid)
+        awaitingSessions.delete(sid)
         onCompletion(sid, true, now)
       }
     }
+    // 轮询兜底：权限请求 / 表单提问挂起时，说明会话在等用户确认
+    const waiting = new Set()
+    try {
+      const p = await ocGet('/api/permission/request', 2000)
+      for (const item of p?.data ?? []) {
+        if (item?.sessionID) waiting.add(item.sessionID)
+      }
+    } catch {}
+    for (const sid of activeIds) {
+      try {
+        const f = await ocGet(`/api/session/${encodeURIComponent(sid)}/form`, 2000)
+        if (Array.isArray(f?.data) && f.data.length) waiting.add(sid)
+      } catch {}
+    }
+    awaitingSessions.clear()
+    for (const sid of waiting) awaitingSessions.add(sid)
     lastSyncOk = now
     syncedOnce = true
     if (force) publishState(true)
@@ -736,6 +879,7 @@ function markError(err) {
   offlineError = err?.name === 'AbortError' ? '请求超时' : err?.message || '连接失败'
   if (connectErrors >= 2 && !sseConnected) {
     running.clear()
+    awaitingSessions.clear()
     sig.clear()
     toolStats.clear()
     curTier = null
@@ -769,11 +913,35 @@ function handleEvent(event) {
     void syncActive(true)
     return
   }
-  if (!WORK_TYPES.has(event.type)) return
   const data = event.data || {}
+  const now = Date.now()
+  if (event.type === 'permission.asked' || event.type === 'form.created') {
+    const sid = data.sessionID
+    if (sid) {
+      awaitingSessions.add(sid)
+      running.add(sid)
+      ensureSig(sid)
+      lastAnyActivity = now
+      if (sid !== lastActiveSid) {
+        lastActiveSid = sid
+        const meta = metaFor(sid)
+        lastActiveTitle = meta.title
+        lastActiveModel = meta.model
+      }
+      publishState(true)
+    }
+    return
+  }
+  if (event.type === 'permission.replied' || event.type === 'form.replied' || event.type === 'form.cancelled') {
+    if (data.sessionID) {
+      awaitingSessions.delete(data.sessionID)
+      publishState(true)
+    }
+    return
+  }
+  if (!WORK_TYPES.has(event.type)) return
   const sid = data.sessionID
   if (!sid) return
-  const now = Date.now()
   if (event.type === 'session.execution.started') {
     running.add(sid)
     ensureSig(sid)
@@ -790,6 +958,7 @@ function handleEvent(event) {
     const ok = event.type === 'session.execution.succeeded'
     const wasActive = running.has(sid) || sig.has(sid)
     running.delete(sid)
+    awaitingSessions.delete(sid)
     if (wasActive) {
       lastActiveSid = sid
       const meta = metaFor(sid)
@@ -801,6 +970,7 @@ function handleEvent(event) {
   }
   if (event.type === 'session.execution.interrupted') {
     running.delete(sid)
+    awaitingSessions.delete(sid)
     sig.delete(sid)
     return
   }
@@ -824,16 +994,23 @@ function handleEvent(event) {
     case 'session.tool.input.started': {
       s.toolOpen += 1
       const name = typeof data.name === 'string' && data.name ? data.name : 'tool'
+      s.openTools.push(name)
+      s.lastToolName = name
       const list = toolStats.get(sid) || []
       list.push({ name, at: now })
       toolStats.set(sid, list.slice(-30))
       break
     }
     case 'session.tool.success':
-    case 'session.tool.failed':
+    case 'session.tool.failed': {
       s.toolOpen = Math.max(0, s.toolOpen - 1)
+      const doneName = typeof data.name === 'string' ? data.name : null
+      const idx = doneName ? s.openTools.lastIndexOf(doneName) : -1
+      if (idx >= 0) s.openTools.splice(idx, 1)
+      else if (s.openTools.length) s.openTools.pop()
       s.lastToolEnd = now
       break
+    }
   }
   publishState()
 }
@@ -842,9 +1019,12 @@ async function startEventStream() {
   let backoff = 800
   while (!quitting) {
     const ac = new AbortController()
+    sseAbortController = ac
+    let intentionalAbort = false
     try {
-      const res = await fetch(`${config.opencodeUrl.replace(/\/$/, '')}/api/event`, {
-        headers: { accept: 'text/event-stream', authorization: authHeader() },
+      const server = currentServer()
+      const res = await fetch(`${server.url}/api/event`, {
+        headers: { accept: 'text/event-stream', authorization: authHeader(server.password) },
         signal: ac.signal,
       })
       if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`)
@@ -878,11 +1058,20 @@ async function startEventStream() {
       }
     } catch (err) {
       if (quitting) return
-      if (!sseConnected) markError(err)
+      if (ac.signal.aborted) {
+        intentionalAbort = true
+      } else if (!sseConnected) {
+        markError(err)
+      }
     } finally {
+      if (sseAbortController === ac) sseAbortController = null
       sseConnected = false
     }
     if (quitting) return
+    if (intentionalAbort) {
+      backoff = 100
+      continue
+    }
     await new Promise((r) => setTimeout(r, backoff))
     backoff = Math.min(5000, Math.round(backoff * 1.5))
   }
@@ -941,6 +1130,14 @@ function tick() {
     publishState(true)
     return
   }
+  // 开始跑工具时优先立刻切到“干活中”，不用等满 DWELL
+  if (pending === 'working' || pending === 'waiting') {
+    curTier = pending
+    pending = null
+    clipStart = now
+    publishState(true)
+    return
+  }
   if (now - clipStart < T.DWELL) return
   if (now - candSince - T.STABLE >= T.FORCE_AFTER) {
     curTier = pending
@@ -965,7 +1162,31 @@ ipcMain.handle('settings:get', () => settingsPayload())
 ipcMain.handle('settings:update', (_event, patch) => {
   let scaleChanged = false
   let skinConfigChanged = false
+  let connectionChanged = false
   if (patch && typeof patch === 'object') {
+    if (patch.connectionMode === 'local' || patch.connectionMode === 'custom') {
+      if (config.connectionMode !== patch.connectionMode) {
+        config.connectionMode = patch.connectionMode
+        connectionChanged = true
+      }
+    }
+    if (typeof patch.opencodeUrl === 'string') {
+      const next = patch.opencodeUrl.trim()
+      if (config.opencodeUrl !== next) {
+        config.opencodeUrl = next
+        connectionChanged = true
+      }
+    }
+    if (typeof patch.opencodePassword === 'string') {
+      if (config.opencodePassword !== patch.opencodePassword) {
+        config.opencodePassword = patch.opencodePassword
+        connectionChanged = true
+      }
+    }
+    if (typeof patch.tokenHubUrl === 'string') {
+      const next = patch.tokenHubUrl.trim()
+      if (config.tokenHubUrl !== next) config.tokenHubUrl = next
+    }
     if (patch.skinMode === 'auto' || patch.skinMode === 'fixed') {
       if (config.skinMode !== patch.skinMode) {
         config.skinMode = patch.skinMode
@@ -991,8 +1212,52 @@ ipcMain.handle('settings:update', (_event, patch) => {
     updateEffectiveSkin(Date.now())
   }
   if (scaleChanged) resizePetForScale()
+  if (connectionChanged) restartConnection()
   publishState(true)
   return settingsPayload()
+})
+
+ipcMain.handle('settings:test-connection', async (_event, patch) => {
+  let mode = config.connectionMode
+  let url = config.opencodeUrl
+  let password = config.opencodePassword
+  if (patch && typeof patch === 'object') {
+    if (patch.connectionMode === 'local' || patch.connectionMode === 'custom') mode = patch.connectionMode
+    if (typeof patch.opencodeUrl === 'string') url = patch.opencodeUrl.trim()
+    if (typeof patch.opencodePassword === 'string') password = patch.opencodePassword
+  }
+  try {
+    let server
+    if (mode === 'local') {
+      const local = localServiceInfo()
+      if (!local) return { ok: false, message: '未检测到本地 OpenCode 服务' }
+      server = local
+    } else {
+      if (!url) return { ok: false, message: '请先填写服务地址' }
+      if (!/^https?:\/\//i.test(url)) return { ok: false, message: '地址需要以 http:// 或 https:// 开头' }
+      server = { url: url.replace(/\/+$/, ''), password }
+    }
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), 4000)
+    try {
+      const res = await fetch(`${server.url}/api/info`, {
+        signal: ac.signal,
+        cache: 'no-store',
+        headers: { accept: 'application/json', authorization: authHeader(server.password) },
+      })
+      if (!res.ok) return { ok: false, message: `连接失败：HTTP ${res.status}` }
+      const info = await res.json().catch(() => ({}))
+      const version = info?.version ? ` v${info.version}` : ''
+      return { ok: true, message: `连接成功${version} · ${server.url}` }
+    } catch (err) {
+      const why = err?.name === 'AbortError' ? '请求超时' : err?.message || '连接失败'
+      return { ok: false, message: `连接失败：${why}` }
+    } finally {
+      clearTimeout(timer)
+    }
+  } catch (err) {
+    return { ok: false, message: err?.message || '连接失败' }
+  }
 })
 
 ipcMain.on('settings:close', () => {

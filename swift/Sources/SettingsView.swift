@@ -3,6 +3,11 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var app: PetController
 
+    @State private var urlText: String = ""
+    @State private var pwdText: String = ""
+    @State private var testMessage: String = ""
+    @State private var testOK: Bool = false
+
     private let bg = Color(red: 15/255, green: 23/255, blue: 38/255)
     private let card = Color(red: 23/255, green: 34/255, blue: 53/255)
     private let border = Color.white.opacity(0.09)
@@ -16,14 +21,82 @@ struct SettingsView: View {
     }
 
     var body: some View {
+        ScrollView {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("OpenCode 桌宠 · 设置")
+                Text("OpenMoyu · 设置")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundColor(Color(red: 238/255, green: 244/255, blue: 255/255))
                 Text("当前形象：\(effectiveLabel)（\(snap.skinMode == "auto" ? "自动" : "固定")）")
                     .font(.system(size: 12))
                     .foregroundColor(muted)
+            }
+
+            section(title: "OpenCode 服务") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Picker("", selection: Binding(
+                        get: { app.settingsSnapshot.connectionMode },
+                        set: { app.setConnectionMode($0) }
+                    )) {
+                        Text("本地 OpenCode（自动检测本机服务）").tag("local")
+                        Text("自定义 / 远程服务").tag("custom")
+                    }
+                    .pickerStyle(.radioGroup)
+                    .labelsHidden()
+
+                    if snap.connectionMode == "local" {
+                        Text(snap.localAvailable
+                             ? "已检测到本地服务：\(snap.localUrl)"
+                             : "未检测到本地 OpenCode 服务；请确认 OpenCode 正在运行，或改用自定义 / 远程服务。")
+                            .font(.system(size: 11))
+                            .foregroundColor(snap.localAvailable ? muted : Color(red: 248/255, green: 150/255, blue: 150/255))
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text("服务地址").font(.system(size: 11)).foregroundColor(muted)
+                        TextField("http://127.0.0.1:4096", text: $urlText)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 9).padding(.vertical, 7)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(Color(red: 15/255, green: 23/255, blue: 38/255)))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.14), lineWidth: 1))
+                        Text("服务密码").font(.system(size: 11)).foregroundColor(muted)
+                        SecureField("OPENCODE_SERVER_PASSWORD（没有可留空）", text: $pwdText)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 9).padding(.vertical, 7)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(Color(red: 15/255, green: 23/255, blue: 38/255)))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.14), lineWidth: 1))
+                    }
+
+                    HStack(spacing: 8) {
+                        if snap.connectionMode == "custom" {
+                            Button("保存并应用") {
+                                testMessage = ""
+                                app.applyCustomConnection(url: urlText, password: pwdText)
+                            }
+                        }
+                        Button("测试连接") {
+                            let mode = app.settingsSnapshot.connectionMode
+                            let url = urlText
+                            let pwd = pwdText
+                            testMessage = "测试中…"
+                            testOK = false
+                            Task { @MainActor in
+                                let msg = await app.testConnection(mode: mode, url: url, password: pwd)
+                                testMessage = msg
+                                testOK = msg.hasPrefix("连接成功")
+                            }
+                        }
+                    }
+                    if !testMessage.isEmpty {
+                        Text(testMessage)
+                            .font(.system(size: 11))
+                            .foregroundColor(testOK ? Color(red: 74/255, green: 222/255, blue: 128/255) : Color(red: 248/255, green: 113/255, blue: 113/255))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
 
             section(title: "形象模式") {
@@ -110,9 +183,14 @@ struct SettingsView: View {
             }
         }
         .padding(18)
-        .frame(width: 430, height: 650, alignment: .topLeading)
+        }
+        .frame(width: 430, height: 760, alignment: .topLeading)
         .background(bg)
         .preferredColorScheme(.dark)
+        .onAppear {
+            urlText = app.settingsSnapshot.customUrl
+            pwdText = app.settingsSnapshot.customPassword
+        }
     }
 
     @ViewBuilder

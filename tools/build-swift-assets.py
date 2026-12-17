@@ -27,16 +27,19 @@ def load_js_manifest(path, prefix):
     return json.loads(raw)
 
 
-def convert(webm_path, mov_path, jobs_skip=True):
+def convert(webm_path, mov_path, jobs_skip=True, q=None, alpha_quality='0.75'):
     if jobs_skip and os.path.exists(mov_path) and os.path.getsize(mov_path) > 1000:
         return False
     os.makedirs(os.path.dirname(mov_path), exist_ok=True)
     tmp = mov_path + '.tmp.mov'
+    enc = ['-c:v', 'hevc_videotoolbox']
+    if q is not None:
+        enc += ['-q:v', str(q)]
+    enc += ['-alpha_quality', str(alpha_quality)]
     cmd = [
         'ffmpeg', '-y', '-loglevel', 'error',
         '-c:v', 'libvpx-vp9', '-i', webm_path,
-        '-c:v', 'hevc_videotoolbox', '-alpha_quality', '0.75',
-        '-tag:v', 'hvc1', '-pix_fmt', 'bgra', '-an', tmp,
+        *enc, '-tag:v', 'hvc1', '-pix_fmt', 'bgra', '-an', tmp,
     ]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
@@ -62,7 +65,8 @@ def main():
             dst_rel = f'deepseek/{base}.mov'
             dst = os.path.join(MEDIA_DIR, dst_rel)
             if os.path.exists(src):
-                if convert(src, dst):
+                # DeepSeek 素材是 960×540 高清版，用稍低码率控制包体积（仍远清晰于旧 480×270）
+                if convert(src, dst, q=40, alpha_quality='0.5'):
                     print('convert', dst_rel, flush=True)
             fish_files[name] = dst_rel
         pools = fish.get('pools', {})
