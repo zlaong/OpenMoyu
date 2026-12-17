@@ -1,0 +1,16 @@
+{
+  "name": "opencode-pet",
+  "productName": "OpenCodePet",
+  "version": "0.2.0",
+  "private": true,
+  "description": "OpenCode 桌宠：菜单栏状态 + 多角色桌面宠物",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:assets": "python3 tools/build-aboutme-skins.py assets/skins --jobs 3",
+    "package:mac": "bash tools/package-mac.sh"
+  },
+  "devDependencies": {
+    "electron": "^38.0.0"
+  }
+}

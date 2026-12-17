@@ -1,0 +1,677 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>OpenCode 桌宠</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: transparent; }
+  body {
+    font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif;
+    color: #eef4ff;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .root {
+    position: absolute;
+    left: 50%;
+    bottom: 0;
+    width: 360px;
+    height: 300px;
+    margin-left: -180px;
+    transform-origin: 50% 100%;
+    transform: scale(var(--pet-scale, 1));
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-end;
+    padding: 4px 8px 2px;
+  }
+
+  .bubble {
+    position: relative;
+    max-width: 322px;
+    margin-bottom: 0;
+    padding: 7px 13px 8px;
+    border-radius: 14px;
+    background: rgba(20, 31, 50, .92);
+    border: 1px solid rgba(255,255,255,.12);
+    box-shadow: 0 8px 22px rgba(0,0,0,.32);
+    text-align: center;
+    pointer-events: auto;
+    opacity: 1;
+    transform: translateY(0);
+    transition: opacity .22s ease, transform .22s ease;
+  }
+  body[data-bubble="hidden"] .bubble {
+    opacity: 0;
+    transform: translateY(5px);
+    pointer-events: none;
+  }
+  .bubble::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    bottom: -6px;
+    width: 11px;
+    height: 11px;
+    background: rgba(20, 31, 50, .92);
+    border-right: 1px solid rgba(255,255,255,.12);
+    border-bottom: 1px solid rgba(255,255,255,.12);
+    transform: translateX(-50%) rotate(45deg);
+  }
+  .bubble-main {
+    font-size: 14px;
+    font-weight: 650;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .bubble-sub {
+    margin-top: 2px;
+    font-size: 11px;
+    color: #9db0cb;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  body[data-mood="working"] .bubble-main,
+  body[data-mood="thinking"] .bubble-main,
+  body[data-mood="result"] .bubble-main,
+  body[data-mood="waiting"] .bubble-main { color: #69c8ff; }
+  body[data-mood="done"] .bubble-main,
+  body[data-mood="success"] .bubble-main { color: #4ade80; }
+  body[data-mood="error"] .bubble-main,
+  body[data-mood="offline"] .bubble-main { color: #f87171; }
+
+  .stage {
+    position: relative;
+    width: 344px;
+    height: 194px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    opacity: 1;
+    transform: scale(1) translateY(0);
+    transition: opacity .2s ease, transform .2s ease;
+  }
+  body[data-switching="out"] .stage {
+    opacity: 0;
+    transform: scale(.82) translateY(8px);
+  }
+  body[data-switching="in"] .stage {
+    animation: skinPop .42s cubic-bezier(.2,.9,.3,1.25);
+  }
+  .stage::after {
+    content: "";
+    position: absolute;
+    inset: 12px 54px;
+    border-radius: 50%;
+    background: radial-gradient(closest-side, rgba(150,215,255,.55), rgba(150,215,255,0));
+    opacity: 0;
+    pointer-events: none;
+  }
+  body[data-switching="in"] .stage::after {
+    animation: skinSpark .45s ease-out;
+  }
+
+  .fish-canvas {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    pointer-events: none;
+    transition: opacity .18s ease;
+  }
+  body[data-mood="offline"] .fish-canvas { opacity: .6; }
+  .fish-hit {
+    position: absolute;
+    top: 8px;
+    bottom: 8px;
+    left: 30%;
+    right: 30%;
+    pointer-events: auto;
+    cursor: grab;
+    touch-action: none;
+  }
+  .fish-hit.dragging { cursor: grabbing; }
+
+  .hint {
+    position: absolute;
+    left: 50%;
+    bottom: -2px;
+    transform: translateX(-50%);
+    font-size: 10px;
+    color: rgba(200,215,235,.6);
+    opacity: 0;
+    transition: opacity .2s ease;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+  .root:hover .hint { opacity: 1; }
+
+  @keyframes skinPop {
+    0% { opacity: 0; transform: scale(.72) translateY(10px); }
+    55% { opacity: 1; transform: scale(1.08) translateY(-5px); }
+    100% { opacity: 1; transform: scale(1) translateY(0); }
+  }
+  @keyframes skinSpark {
+    0% { opacity: 0; transform: scale(.6); }
+    35% { opacity: 1; transform: scale(1.05); }
+    100% { opacity: 0; transform: scale(1.3); }
+  }
+</style>
+</head>
+<body data-mood="connecting" data-bubble="hidden">
+  <div class="root">
+    <div class="bubble pet-hit">
+      <div class="bubble-main" id="bubbleMain">连接中…</div>
+      <div class="bubble-sub" id="bubbleSub">正在询问 Mac mini</div>
+    </div>
+
+    <div class="stage" id="stage">
+      <canvas class="fish-canvas" id="fishCanvas" width="480" height="270"></canvas>
+      <div class="fish-hit pet-hit" id="fishHit"></div>
+      <span class="hint">按住拖动 · 单机互动 · 双击打开 OpenCode</span>
+    </div>
+  </div>
+
+<script src="../assets/anims/manifest.js"></script>
+<script src="../assets/skins/manifest.js"></script>
+<script>
+(() => {
+  const api = window.petAPI
+  const elBody = document.body
+  const bubbleMain = document.getElementById('bubbleMain')
+  const bubbleSub = document.getElementById('bubbleSub')
+  const canvas = document.getElementById('fishCanvas')
+  const hit = document.getElementById('fishHit')
+  const paint = canvas.getContext('2d')
+
+  const FISH = window.FISH_MANIFEST || { assets: {}, pools: {} }
+  const ABOUT = window.ABOUTME_SKINS || {}
+
+  // ---------- 统一形象描述 ----------
+  function makeFishSkin() {
+    const pools = FISH.pools || {}
+    const urls = {}
+    for (const [name, file] of Object.entries(FISH.assets || {})) {
+      urls[name] = new URL('../assets/anims/' + file, location.href).href
+    }
+    const work = pools.work || []
+    const sleep = pools.sleep || []
+    const categories = Array.isArray(pools.categories) ? pools.categories : []
+    return {
+      id: 'deepseek',
+      label: '蓝毛小女仆',
+      modelLabel: 'DeepSeek',
+      urls,
+      clips: {
+        idle: (pools.names && pools.names.idle) || '待机呼吸休闲',
+        sleep: sleep[1] || null,
+        sleepStart: sleep[0] || null,
+        sleepWake: sleep[2] || null,
+        drag: pools.names && pools.names.drag,
+        thinking: work[0],
+        working: work[1],
+        result: work[2],
+        waiting: work[3],
+        success: work[4],
+        error: work[5],
+      },
+      clicks: pools.clicks || [],
+      random: [
+        ...categories.flatMap((c) => c.actions || []),
+        ...(pools.clicks || []),
+        ...((pools.moves || []).map((m) => (typeof m === 'string' ? m : m.name))),
+      ].filter((n) => urls[n]),
+    }
+  }
+
+  function makeAboutSkin(id, def) {
+    const base = new URL('../assets/skins/', location.href)
+    const urls = {}
+    for (const [key, rel] of Object.entries(def.actions || {})) {
+      urls[key] = new URL(rel, base).href
+    }
+    return {
+      id,
+      label: def.label || id,
+      modelLabel: def.modelLabel || def.label || id,
+      urls,
+      clips: {
+        idle: 'idle',
+        sleep: def.actions && def.actions.sleep ? 'sleep' : null,
+        sleepStart: null,
+        sleepWake: null,
+        drag: 'drag',
+        thinking: 'thinking',
+        working: 'working',
+        result: 'result',
+        waiting: 'waiting',
+        success: 'success',
+        error: 'error',
+      },
+      clicks: def.clicks || [],
+      random: def.clicks || [],
+    }
+  }
+
+  const SKINS = { deepseek: makeFishSkin() }
+  for (const [id, def] of Object.entries(ABOUT)) SKINS[id] = makeAboutSkin(id, def)
+
+  let currentSkinId = 'deepseek'
+  let currentSkin = SKINS.deepseek
+  let switchSeq = 0
+  let switchingTo = null
+
+  // ---------- 透明视频播放器（按视频实际帧回调绘制，空闲不空转） ----------
+  const videoA = document.createElement('video')
+  const videoB = document.createElement('video')
+  for (const v of [videoA, videoB]) {
+    v.muted = true
+    v.playsInline = true
+    v.preload = 'auto'
+  }
+  const videos = [videoA, videoB]
+  let front = 0
+  const frontVideo = () => videos[front]
+
+  function paintVideo(v) {
+    if (!v || v.readyState < 2 || !v.videoWidth) return
+    if (canvas.width !== v.videoWidth || canvas.height !== v.videoHeight) {
+      canvas.width = v.videoWidth
+      canvas.height = v.videoHeight
+    }
+    paint.clearRect(0, 0, canvas.width, canvas.height)
+    paint.drawImage(v, 0, 0, canvas.width, canvas.height)
+  }
+
+  function watchVideoFrames(v) {
+    if (typeof v.requestVideoFrameCallback === 'function') {
+      const onFrame = () => {
+        if (v === frontVideo()) paintVideo(v)
+        v.requestVideoFrameCallback(onFrame)
+      }
+      v.requestVideoFrameCallback(onFrame)
+      return
+    }
+    // 兜底：低帧率轮询（仅在没有 rVFC 的老引擎上运行）
+    setInterval(() => {
+      if (v === frontVideo() && !v.paused) paintVideo(v)
+    }, 50)
+  }
+
+  let gen = 0
+  function playClip(name, opts = {}) {
+    const url = name ? currentSkin.urls[name] : null
+    if (!url) return
+    gen += 1
+    const myGen = gen
+    const back = videos[front ^ 1]
+    back.loop = !!opts.loop
+    back.src = url
+    if (!opts.loop && opts.onEnded) {
+      back.addEventListener('ended', () => {
+        if (myGen === gen) opts.onEnded()
+      }, { once: true })
+    }
+    let swapped = false
+    const swap = () => {
+      if (myGen !== gen || swapped) return
+      swapped = true
+      front ^= 1
+      const f = videos[front]
+      const old = videos[front ^ 1]
+      // 旧视频暂停，避免两个 video 同时解码耗 CPU/GPU
+      if (old && !old.paused) old.pause()
+      if (!document.hidden) f.play().catch(() => {})
+    }
+    back.addEventListener('canplay', swap, { once: true })
+    setTimeout(swap, 900)
+  }
+
+  watchVideoFrames(videoA)
+  watchVideoFrames(videoB)
+  document.addEventListener('visibilitychange', () => {
+    const v = frontVideo()
+    if (!v) return
+    if (document.hidden) {
+      if (!v.paused) v.pause()
+    } else {
+      v.play().catch(() => {})
+    }
+  })
+
+  // ---------- 状态机展示 ----------
+  const MOOD_LABEL = {
+    working: '干活中',
+    thinking: '思考中…',
+    result: '整理结果中…',
+    waiting: '等着你确认…',
+    success: '搞定啦！',
+    error: '呜…出错了',
+    idle: '在一边打盹',
+    offline: '联系不上 Mac mini',
+    connecting: '连接中…',
+  }
+  const LOOP_MOODS = new Set(['working', 'thinking', 'result', 'waiting', 'offline', 'connecting'])
+  const BUBBLE_MOODS = new Set(['working', 'thinking', 'result', 'waiting', 'success', 'error', 'done'])
+  const MOOD_CLIP_KEY = {
+    working: 'working',
+    thinking: 'thinking',
+    result: 'result',
+    waiting: 'waiting',
+    success: 'success',
+    done: 'success',
+    error: 'error',
+    offline: 'error',
+    connecting: 'thinking',
+  }
+
+  let currentMood = 'connecting'
+  let state = { mood: 'connecting', count: 0, title: '', model: '', sessions: [], activeModels: [], since: Date.now(), now: Date.now(), scale: 1 }
+  let rollTimer = 0
+  let sleepTimer = 0
+  let dragging = false
+  let sleepStarted = false
+
+  const pick = (pool) => pool[Math.floor(Math.random() * pool.length)]
+  const clipForMood = (mood) => {
+    const key = MOOD_CLIP_KEY[mood] || 'idle'
+    return currentSkin.clips[key] || currentSkin.clips.idle
+  }
+
+  function clearTimers() {
+    clearTimeout(rollTimer)
+    clearTimeout(sleepTimer)
+  }
+
+  function scheduleRoll(delay) {
+    clearTimeout(rollTimer)
+    rollTimer = setTimeout(rollNext, delay ?? 9000 + Math.random() * 8000)
+  }
+
+  function goToSleep() {
+    const clips = currentSkin.clips
+    if (!clips.sleep) {
+      playClip(clips.idle, { loop: true })
+      return
+    }
+    sleepStarted = true
+    if (clips.sleepStart && currentSkin.urls[clips.sleepStart]) {
+      playClip(clips.sleepStart, {
+        onEnded: () => {
+          if (currentMood === 'idle' && !dragging && sleepStarted) playClip(clips.sleep, { loop: true })
+        },
+      })
+    } else {
+      playClip(clips.sleep, { loop: true })
+    }
+  }
+
+  function wakeToIdle() {
+    const clips = currentSkin.clips
+    if (sleepStarted && clips.sleepWake && currentSkin.urls[clips.sleepWake]) {
+      sleepStarted = false
+      playClip(clips.sleepWake, {
+        onEnded: () => {
+          if (currentMood === 'idle' && !dragging) playClip(clips.idle, { loop: true })
+        },
+      })
+      return
+    }
+    sleepStarted = false
+    playClip(clips.idle, { loop: true })
+  }
+
+  function playIdle() {
+    sleepStarted = false
+    playClip(currentSkin.clips.idle, { loop: true })
+    clearTimeout(sleepTimer)
+    sleepTimer = setTimeout(() => {
+      if (currentMood === 'idle' && !dragging && !sleepStarted) goToSleep()
+    }, 90_000)
+    scheduleRoll()
+  }
+
+  function playMoodAudioClip(mood) {
+    const name = clipForMood(mood)
+    if (!name || !currentSkin.urls[name]) return
+    if (mood === 'idle') {
+      playIdle()
+      return
+    }
+    const loop = LOOP_MOODS.has(mood)
+    if (mood === 'success' || mood === 'error' || mood === 'done') {
+      playClip(name, {
+        loop,
+        onEnded: () => {
+          if (currentMood === mood && !dragging) playClip(currentSkin.clips.idle, { loop: true })
+        },
+      })
+    } else {
+      playClip(name, { loop })
+    }
+  }
+
+  function applyMood(mood) {
+    if (mood === currentMood) return
+    const wasSleeping = sleepStarted
+    currentMood = mood
+    elBody.dataset.mood = mood
+    clearTimers()
+    sleepStarted = false
+    if (dragging) return
+    if (mood === 'idle') {
+      if (wasSleeping) wakeToIdle()
+      else playIdle()
+    } else {
+      playMoodAudioClip(mood)
+    }
+  }
+
+  function rollNext() {
+    if (currentMood !== 'idle' || dragging || sleepStarted) return
+    const pool = (currentSkin.random || []).filter((n) => currentSkin.urls[n])
+    if (pool.length) {
+      const name = pick(pool)
+      playClip(name, {
+        onEnded: () => {
+          if (currentMood === 'idle' && !dragging && !sleepStarted) playClip(currentSkin.clips.idle, { loop: true })
+        },
+      })
+    }
+    scheduleRoll()
+  }
+
+  function switchSkin(nextId) {
+    if (!SKINS[nextId] || nextId === currentSkinId || nextId === switchingTo) return
+    switchingTo = nextId
+    const seq = ++switchSeq
+    elBody.dataset.switching = 'out'
+    clearTimers()
+    setTimeout(() => {
+      if (seq !== switchSeq) return
+      currentSkinId = nextId
+      currentSkin = SKINS[nextId]
+      switchingTo = null
+      sleepStarted = false
+      dragging = false
+      hit.classList.remove('dragging')
+      // 切换后立即按当前状态开始新角色的动作
+      elBody.dataset.switching = 'in'
+      if (currentMood === 'idle') {
+        playClip(currentSkin.clips.idle, { loop: true })
+        clearTimeout(sleepTimer)
+        sleepTimer = setTimeout(() => {
+          if (currentMood === 'idle' && !dragging && !sleepStarted) goToSleep()
+        }, 90_000)
+        scheduleRoll()
+      } else {
+        playMoodAudioClip(currentMood)
+      }
+      setTimeout(() => {
+        if (seq === switchSeq) delete elBody.dataset.switching
+      }, 440)
+    }, 210)
+  }
+
+  function fmtDuration(ms) {
+    const s = Math.max(0, Math.floor(ms / 1000))
+    if (s < 60) return s + ' 秒'
+    const m = Math.floor(s / 60)
+    if (m < 60) return m + ' 分钟'
+    return Math.floor(m / 60) + ' 小时 ' + (m % 60) + ' 分钟'
+  }
+
+  function renderBubble(s) {
+    const mood = s.mood || 'connecting'
+    const showBubble = BUBBLE_MOODS.has(mood)
+    elBody.dataset.bubble = showBubble ? 'show' : 'hidden'
+    if (!showBubble) return
+    const label = MOOD_LABEL[mood] || mood
+    bubbleMain.textContent = mood === 'working' && s.tool ? `${label} · ${s.tool}` : label
+    const elapsed = '已持续 ' + fmtDuration((s.now || Date.now()) - (s.since || Date.now()))
+    if (mood === 'working' || mood === 'thinking' || mood === 'result' || mood === 'waiting') {
+      const models = Array.isArray(s.activeModels) ? s.activeModels : []
+      const skinLabels = models.map((m) => m.modelLabel || m.label).filter(Boolean)
+      let head = ''
+      if (skinLabels.length > 1) head = `同时 ${skinLabels.join(' + ')}`
+      else if (s.count > 1) head = `同时 ${s.count} 个会话`
+      else head = s.title || ''
+      bubbleSub.textContent = (head ? head + ' · ' : '') + elapsed
+    } else if (mood === 'done' || mood === 'success') {
+      bubbleSub.textContent = s.title || '刚刚完成'
+    } else if (mood === 'error') {
+      bubbleSub.textContent = s.title || '看看会话里发生了什么'
+    } else if (mood === 'offline') {
+      bubbleSub.textContent = s.error || '检查 Mac mini 上的 OpenCode 服务'
+    } else {
+      bubbleSub.textContent = '正在询问 Mac mini'
+    }
+  }
+
+  let lastScale = 0
+  function render(s) {
+    state = s
+    const scale = Number(s.scale) > 0 ? Number(s.scale) : 1
+    if (scale !== lastScale) {
+      lastScale = scale
+      document.documentElement.style.setProperty('--pet-scale', String(scale))
+    }
+    if (s.skinId && s.skinId !== currentSkinId) {
+      switchSkin(s.skinId)
+      currentMood = s.mood || 'connecting'
+      elBody.dataset.mood = currentMood
+      renderBubble(s)
+      return
+    }
+    renderBubble(s)
+    applyMood(s.mood || 'connecting')
+  }
+
+  // ---------- 命中与点击穿透 ----------
+  let lastOver = false
+  function updateHitTest(x, y) {
+    const el = document.elementFromPoint(x, y)
+    const over = !!(el && el.closest('.pet-hit'))
+    if (over !== lastOver) {
+      lastOver = over
+      api.setIgnoreMouse(!over)
+    }
+  }
+  window.addEventListener('mousemove', (e) => {
+    if (!dragging) updateHitTest(e.clientX, e.clientY)
+  })
+  window.addEventListener('mouseleave', () => {
+    if (!dragging && lastOver) {
+      lastOver = false
+      api.setIgnoreMouse(true)
+    }
+  })
+
+  // ---------- 点击 / 拖动 ----------
+  let downX = 0
+  let downY = 0
+  let moved = false
+  let pointerId = null
+  let lastClickAt = 0
+
+  function restoreMoodClipAfterDrag() {
+    if (currentMood === 'idle') {
+      if (sleepStarted) wakeToIdle()
+      else playIdle()
+    } else {
+      playMoodAudioClip(currentMood)
+    }
+  }
+
+  hit.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return
+    pointerId = e.pointerId
+    downX = e.screenX
+    downY = e.screenY
+    moved = false
+    hit.setPointerCapture(e.pointerId)
+  })
+  hit.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== pointerId) return
+    if (!moved && Math.hypot(e.screenX - downX, e.screenY - downY) > 4) {
+      moved = true
+      dragging = true
+      hit.classList.add('dragging')
+      clearTimers()
+      if (currentSkin.clips.drag) playClip(currentSkin.clips.drag, { loop: true })
+      api.dragStart()
+    }
+  })
+  hit.addEventListener('pointerup', (e) => {
+    if (e.pointerId !== pointerId) return
+    pointerId = null
+    try { hit.releasePointerCapture(e.pointerId) } catch {}
+    if (dragging) {
+      dragging = false
+      hit.classList.remove('dragging')
+      api.dragEnd()
+      restoreMoodClipAfterDrag()
+    } else {
+      const now = Date.now()
+      if (now - lastClickAt < 350) {
+        lastClickAt = 0
+        api.openOpencode()
+        return
+      }
+      lastClickAt = now
+      const pool = (currentSkin.clicks || []).filter((n) => currentSkin.urls[n])
+      if (pool.length) {
+        const name = pick(pool)
+        playClip(name, {
+          onEnded: () => {
+            if (!dragging && currentMood === 'idle' && !sleepStarted) playClip(currentSkin.clips.idle, { loop: true })
+          },
+        })
+        if (currentMood === 'idle') scheduleRoll()
+      }
+    }
+  })
+  hit.addEventListener('pointercancel', () => {
+    if (!dragging) return
+    pointerId = null
+    dragging = false
+    hit.classList.remove('dragging')
+    api.dragEnd()
+  })
+  window.addEventListener('contextmenu', (e) => {
+    e.preventDefault()
+  })
+
+  api.onState(render)
+  api.getState().then(render).catch(() => {})
+
+  playClip(currentSkin.clips.idle, { loop: true })
+})()
+</script>
+</body>
+</html>

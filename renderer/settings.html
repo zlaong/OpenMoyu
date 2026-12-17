@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>OpenCode 桌宠 · 设置</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #0f1726; color: #eef4ff; font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif; }
+  body { padding: 18px 22px 16px; display: flex; flex-direction: column; gap: 12px; }
+  h1 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: .02em; }
+  .sub { margin-top: 2px; font-size: 12px; color: #9db0cb; }
+  .card { background: #172235; border: 1px solid rgba(255,255,255,.09); border-radius: 14px; padding: 14px 16px; }
+  .section-title { font-size: 13px; font-weight: 650; color: #cfe3ff; margin-bottom: 10px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .radio-row { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+  label.radio { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+  input[type="radio"] { accent-color: #69c8ff; width: 15px; height: 15px; }
+  select {
+    width: 100%; margin-top: 4px; padding: 8px 10px; border-radius: 9px; border: 1px solid rgba(255,255,255,.14);
+    background: #0f1726; color: #eef4ff; font: inherit; font-size: 13px;
+  }
+  select:disabled { opacity: .4; }
+  .hint { font-size: 11px; color: #8ea3c4; line-height: 1.5; margin-top: 6px; }
+  .active { display: flex; flex-wrap: wrap; gap: 6px; min-height: 24px; }
+  .pill { font-size: 11px; padding: 3px 9px; border-radius: 999px; background: rgba(105,200,255,.15); color: #a8dcff; border: 1px solid rgba(105,200,255,.25); }
+  .pill.muted { background: rgba(255,255,255,.06); color: #9db0cb; border-color: rgba(255,255,255,.1); }
+  .size-row { display: flex; align-items: center; gap: 12px; }
+  input[type="range"] { flex: 1; accent-color: #69c8ff; height: 4px; }
+  .size-val { width: 48px; text-align: right; font-size: 13px; font-variant-numeric: tabular-nums; color: #69c8ff; }
+  .size-ticks { display: flex; justify-content: space-between; font-size: 10px; color: #7285a3; margin-top: 4px; padding: 0 60px 0 0; }
+  .license { font-size: 10.5px; color: #7f92ae; line-height: 1.6; }
+  .license b { color: #a9bcd8; font-weight: 600; }
+  .footer { margin-top: auto; display: flex; justify-content: flex-end; }
+  button {
+    font: inherit; font-size: 13px; padding: 7px 18px; border-radius: 9px; cursor: pointer;
+    color: #eef4ff; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.14);
+  }
+  button:hover { background: rgba(255,255,255,.14); }
+</style>
+</head>
+<body>
+  <div>
+    <h1>OpenCode 桌宠 · 设置</h1>
+    <div class="sub" id="currentLine">当前形象：蓝毛小女仆</div>
+  </div>
+
+  <div class="card">
+    <div class="section-title">形象模式</div>
+    <div class="radio-row">
+      <label class="radio"><input type="radio" name="skinMode" value="auto" /> 自动（跟随当前活跃模型）</label>
+      <label class="radio"><input type="radio" name="skinMode" value="fixed" /> 固定形象</label>
+    </div>
+    <select id="skinSelect"></select>
+    <div class="hint" id="modeHint">自动模式下，谁在干活就显示谁的拟人形象；多个模型同时活跃时跟随最近活跃的那个。</div>
+  </div>
+
+  <div class="card">
+    <div class="section-title">当前活跃模型</div>
+    <div class="active" id="activeModels"><span class="pill muted">暂无活跃会话</span></div>
+  </div>
+
+  <div class="card">
+    <div class="section-title">宠物大小</div>
+    <div class="size-row">
+      <input type="range" id="scaleSlider" min="60" max="180" step="5" value="100" />
+      <span class="size-val" id="scaleVal">100%</span>
+    </div>
+    <div class="size-ticks"><span>小</span><span>标准</span><span>大</span></div>
+  </div>
+
+  <div class="license">
+    <b>素材署名与许可：</b>角色立绘来自 crosspet（CC BY-NC-SA 4.0），动作来自 aboutme-pets，
+    DeepSeek 蓝毛小女仆动画来自 dsh-pet。仅限个人与非商业使用，公开分享须保留署名并采用相同许可。
+  </div>
+
+  <div class="footer">
+    <button id="closeBtn" type="button">关闭</button>
+  </div>
+
+<script>
+(() => {
+  const api = window.settingsAPI
+  const radios = [...document.querySelectorAll('input[name="skinMode"]')]
+  const select = document.getElementById('skinSelect')
+  const slider = document.getElementById('scaleSlider')
+  const scaleVal = document.getElementById('scaleVal')
+  const activeModelsEl = document.getElementById('activeModels')
+  const currentLine = document.getElementById('currentLine')
+  const modeHint = document.getElementById('modeHint')
+  const closeBtn = document.getElementById('closeBtn')
+
+  let skins = []
+  let scaleDragging = false
+
+  function skinLabel(id) {
+    const s = skins.find((x) => x.id === id)
+    return s ? s.label : id
+  }
+
+  function render(state) {
+    if (!state) return
+    if (Array.isArray(state.skins)) skins = state.skins
+    // 填充下拉选项（只填一次，保留当前选择）
+    if (select.options.length === 0 && skins.length) {
+      for (const s of skins) {
+        const opt = document.createElement('option')
+        opt.value = s.id
+        opt.textContent = `${s.label}（${s.modelLabel}）`
+        select.appendChild(opt)
+      }
+    }
+    for (const r of radios) r.checked = r.value === state.skinMode
+    select.value = state.skinId
+    select.disabled = state.skinMode !== 'fixed'
+    modeHint.textContent = state.skinMode === 'fixed'
+      ? '固定模式下，无论用什么模型，都一直显示上面选中的形象。'
+      : '自动模式下，谁在干活就显示谁的拟人形象；多个模型同时活跃时跟随最近活跃的那个。'
+
+    const eff = skinLabel(state.effectiveSkinId)
+    currentLine.textContent = `当前形象：${eff}${state.skinMode === 'auto' ? '（自动）' : '（固定）'}`
+
+    const models = Array.isArray(state.activeModels) ? state.activeModels : []
+    activeModelsEl.innerHTML = ''
+    if (!models.length) {
+      const span = document.createElement('span')
+      span.className = 'pill muted'
+      span.textContent = '暂无活跃会话'
+      activeModelsEl.appendChild(span)
+    } else {
+      for (const m of models) {
+        const span = document.createElement('span')
+        span.className = 'pill'
+        span.textContent = `${m.label}（${m.modelLabel || m.model || '未知模型'}）${m.count > 1 ? ` ×${m.count}` : ''}`
+        activeModelsEl.appendChild(span)
+      }
+    }
+
+    if (!scaleDragging) {
+      const pct = Math.round((Number(state.scale) || 1) * 100)
+      slider.value = String(Math.min(180, Math.max(60, pct)))
+      scaleVal.textContent = `${pct}%`
+    }
+  }
+
+  for (const r of radios) {
+    r.addEventListener('change', () => {
+      if (!r.checked) return
+      api.update({ skinMode: r.value }).then(render).catch(() => {})
+    })
+  }
+  select.addEventListener('change', () => {
+    api.update({ skinId: select.value }).then(render).catch(() => {})
+  })
+  slider.addEventListener('pointerdown', () => { scaleDragging = true })
+  slider.addEventListener('pointerup', () => { scaleDragging = false })
+  slider.addEventListener('change', () => { scaleDragging = false })
+  slider.addEventListener('input', () => {
+    const pct = Number(slider.value)
+    scaleVal.textContent = `${pct}%`
+    api.update({ scale: pct / 100 }).then(render).catch(() => {})
+  })
+  closeBtn.addEventListener('click', () => api.close())
+
+  api.onState(render)
+  api.get().then(render).catch(() => {})
+})()
+</script>
+</body>
+</html>
