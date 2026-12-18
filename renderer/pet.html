@@ -639,6 +639,7 @@
     dots:     ['........', '........', '........', '##.##.##', '........', '........', '........', '........'],
     bulb:     ['..####..', '.######.', '########', '########', '.######.', '..####..', '..####..', '...##...'],
     gear:     ['...##...', '.#.##.#.', '..####..', '##.##.##', '##.##.##', '..####..', '.#.##.#.', '...##...'],
+    wrench:   ['............', '......###...', '.....###....', '.....##...#.', '.....###.##.', '.....######.', '....######..', '...###......', '..###.......', '.###........', '###.........', '##..........'],
   }
   function pixSvg(name) {
     const rows = PIX[name] || PIX.gear
@@ -648,7 +649,7 @@
         if (rows[y][x] === '#') rects += `<rect x="${x}" y="${y}" width="1" height="1"/>`
       }
     }
-    return `<svg viewBox="0 0 8 8" shape-rendering="crispEdges" fill="currentColor">${rects}</svg>`
+    return `<svg viewBox="0 0 ${rows[0].length} ${rows.length}" shape-rendering="crispEdges" fill="currentColor">${rects}</svg>`
   }
   const TOOL_ICON = {
     shell: 'terminal', bash: 'terminal', execute: 'terminal', terminal: 'terminal', command: 'terminal', pty: 'terminal', shell_command: 'terminal',

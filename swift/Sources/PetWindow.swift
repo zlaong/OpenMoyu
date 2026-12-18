@@ -7,8 +7,7 @@ final class PetPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-/// 头顶状态徽章：圆形玻璃底 + 状态图标（可带多会话角标和旋转光环），
-/// 详细文字只在鼠标悬停的 tooltip 里展示，不再常驻挡住角色。
+/// 头顶状态气泡：深色方框 + 米白描边 + 小圆角 + 右下硬阴影 + 底部尖头尾巴，两行左对齐。
 final class BubbleView: NSView {
     struct BuffItem {
         var icon: String = ""
@@ -18,69 +17,143 @@ final class BubbleView: NSView {
     }
 
     var mainText: String = ""       // 非干活状态的第一行：状态文字
-    var sessionText: String = ""    // 第二行：会话 · 时间
-    var statusIcon: String? = nil   // 状态文字前的像素小图标
+    var sessionTitle: String = ""   // 第二行：会话标题（过长时截断）
+    var timeText: String = ""       // 第二行：时间（固定不被截断）
+    var statusIcon: String? = nil   // 状态文字前的图标
     var mood: Mood = .connecting
     var items: [BuffItem] = []      // 干活中的第一行：子任务（图标 + 文字 + 数量）
     var visible: Bool = false
     var uiScale: CGFloat = 1.0
 
-    private var phase = false
     private var animTimer: Timer?
     private var animMood: Mood?
+    private var animStart: Double = 0
 
-    private static let pix: [String: [String]] = [
-        "terminal": ["........", "#.......", ".#......", "..#.....", ".#......", "#.......", "....####", "........"],
-        "pencil":   ["......##", "........", "....###.", "...##...", "..##....", ".##.....", "##......", "#......."],
-        "search":   ["..####..", ".#....#.", ".#....#.", ".#....#.", "..####.#", ".....#.#", "......##", "........"],
-        "doc":      [".######.", ".#....#.", ".#.##.#.", ".#....#.", ".#.###.#", ".#....#.", ".######.", "........"],
-        "check":    ["......##", ".....##.", "#...##..", "##.##...", ".###....", "..#.....", "........", "........"],
-        "bang":     ["...##...", "...##...", "...##...", "...##...", "...##...", "........", "...##...", "...##..."],
-        "cross":    ["##....##", "###..###", ".######.", "..####..", "..####..", ".######.", "###..###", "##....##"],
-        "dots":     ["........", "........", "........", "##.##.##", "........", "........", "........", "........"],
-        "gear":     ["...##...", ".#.##.#.", "..####..", "##.##.##", "##.##.##", "..####..", ".#.##.#.", "...##..."],
-        "bulb":     ["..####..", ".######.", "########", "########", ".######.", "..####..", "..####..", "...##..."],
+    // 设计稿尺寸（1x 下的像素）
+    private static let borderW: CGFloat = 2
+    private static let padLeft: CGFloat = 11
+    private static let padRight: CGFloat = 11
+    private static let padTop: CGFloat = 9
+    private static let padBottom: CGFloat = 9
+    private static let line1H: CGFloat = 18
+    private static let dividerTop: CGFloat = 6
+    private static let dividerH: CGFloat = 1
+    private static let dividerBottom: CGFloat = 6
+    private static let line2H: CGFloat = 14
+    private static let chipGap: CGFloat = 10
+    private static let iconSize: CGFloat = 12
+    private static let statusIconGap: CGFloat = 6
+    private static let chipIconGap: CGFloat = 5
+    private static let cornerRadius: CGFloat = 4
+    static let tailH: CGFloat = 10
+    static let shadowDX: CGFloat = 2
+    private static let shadowDY: CGFloat = 2
+    static let headroom: CGFloat = 29
+    private static let minWidth: CGFloat = 150
+    private static let maxWidth: CGFloat = 260
+    private static let tailHalfW: CGFloat = 8
+    private static let tailInnerHalfW: CGFloat = 6
+    private static let tailInnerH: CGFloat = 8
+
+    private static let panelColor = NSColor(calibratedRed: 21/255, green: 19/255, blue: 43/255, alpha: 1)
+    private static let inkColor = NSColor(calibratedRed: 244/255, green: 239/255, blue: 224/255, alpha: 1)
+    private static let subColor = NSColor(calibratedRed: 174/255, green: 184/255, blue: 212/255, alpha: 1)
+    private static let timeColor = NSColor(calibratedRed: 152/255, green: 166/255, blue: 201/255, alpha: 1)
+    private static let dividerColor = NSColor(calibratedRed: 75/255, green: 83/255, blue: 120/255, alpha: 1)
+    private static let confettiColors: [NSColor] = [
+        NSColor(calibratedRed: 125/255, green: 255/255, blue: 138/255, alpha: 1),
+        NSColor(calibratedRed: 255/255, green: 210/255, blue: 63/255, alpha: 1),
+        NSColor(calibratedRed: 255/255, green: 107/255, blue: 139/255, alpha: 1),
+        NSColor(calibratedRed: 126/255, green: 232/255, blue: 255/255, alpha: 1),
+        NSColor(calibratedRed: 196/255, green: 168/255, blue: 255/255, alpha: 1),
+    ]
+    private static let confettiOffsets: [(x: CGFloat, y: CGFloat)] = [
+        (-46, -26), (-30, -38), (-14, -30), (6, -42),
+        (22, -32), (40, -40), (54, -22), (-58, -12),
     ]
 
-    private static let padLeft: CGFloat = 8
-    private static let padRight: CGFloat = 8
-    static let tailH: CGFloat = 5
-    private static let rowGap: CGFloat = 4
-    private static let chipGap: CGFloat = 10
+    func panelHeight(_ s: CGFloat) -> CGFloat {
+        let inner = BubbleView.padTop + BubbleView.line1H + BubbleView.dividerTop
+            + BubbleView.dividerH + BubbleView.dividerBottom + BubbleView.line2H + BubbleView.padBottom
+        return (BubbleView.borderW * 2 + inner) * s
+    }
 
-    func panelHeight(_ s: CGFloat) -> CGFloat { 42 * s }
-
-    private func statusFont(_ s: CGFloat) -> NSFont { NSFont.monospacedSystemFont(ofSize: 11.5 * s, weight: .bold) }
-    private func sessionFont(_ s: CGFloat) -> NSFont { NSFont.monospacedSystemFont(ofSize: 9.5 * s, weight: .regular) }
-    private func chipFont(_ s: CGFloat) -> NSFont { NSFont.monospacedSystemFont(ofSize: 10 * s, weight: .bold) }
+    private func statusFont(_ s: CGFloat) -> NSFont { NSFont.systemFont(ofSize: 13 * s, weight: .bold) }
+    private func chipFont(_ s: CGFloat) -> NSFont { NSFont.systemFont(ofSize: 12 * s, weight: .bold) }
+    private func moreFont(_ s: CGFloat) -> NSFont { NSFont.systemFont(ofSize: 12 * s, weight: .medium) }
+    private func sessionFont(_ s: CGFloat) -> NSFont { NSFont.systemFont(ofSize: 11 * s, weight: .regular) }
+    private func timeFont(_ s: CGFloat) -> NSFont {
+        NSFont(name: "Menlo", size: 11 * s) ?? NSFont.monospacedSystemFont(ofSize: 11 * s, weight: .regular)
+    }
 
     private func chipText(_ item: BuffItem) -> String {
         if item.more > 0 { return "+\(item.more)" }
         return item.stack > 1 ? "\(item.label)×\(item.stack)" : item.label
     }
 
-    private func textWidth(_ text: String, _ font: NSFont) -> CGFloat {
-        (text as NSString).size(withAttributes: [.font: font]).width
+    private func textSize(_ text: String, _ font: NSFont) -> NSSize {
+        (text as NSString).size(withAttributes: [.font: font])
     }
 
-    /// 第一行内容宽度：干活中是子任务串，其他状态是状态文字
-    private func line1Width(_ s: CGFloat) -> CGFloat {
+    private func textWidth(_ text: String, _ font: NSFont) -> CGFloat {
+        textSize(text, font).width
+    }
+
+    private func drawText(_ text: String, x: CGFloat, midY: CGFloat, font: NSFont, color: NSColor, lift: CGFloat = 0) {
+        guard !text.isEmpty else { return }
+        let h = textSize(text, font).height
+        (text as NSString).draw(
+            at: NSPoint(x: x, y: midY - h / 2 + lift),
+            withAttributes: [.font: font, .foregroundColor: color]
+        )
+    }
+
+    /// 截断文字，超出 maxWidth 时末尾加省略号
+    private func truncate(_ text: String, font: NSFont, maxWidth: CGFloat) -> String {
+        guard textWidth(text, font) > maxWidth else { return text }
+        var chars = Array(text)
+        let ellipsis = "…"
+        while !chars.isEmpty {
+            chars.removeLast()
+            let candidate = String(chars) + ellipsis
+            if textWidth(candidate, font) <= maxWidth { return candidate }
+        }
+        return ellipsis
+    }
+
+    /// 第一行内容自然宽度：干活中是子任务串，其他状态是状态文字
+    private func line1NaturalWidth(_ s: CGFloat) -> CGFloat {
         if !items.isEmpty {
             var w: CGFloat = 0
             for (i, it) in items.enumerated() {
                 if i > 0 { w += BubbleView.chipGap * s }
-                let tw = textWidth(chipText(it), chipFont(s))
-                w += it.more > 0 ? tw : 16 * s + tw
+                if it.more > 0 {
+                    w += textWidth("+\(it.more)", moreFont(s))
+                } else {
+                    w += (BubbleView.iconSize + BubbleView.chipIconGap) * s
+                    w += textWidth(chipText(it), chipFont(s))
+                }
             }
             return w
         }
-        return textWidth(mainText, statusFont(s)) + (statusIcon != nil ? 15 * s : 0)
+        let tw = textWidth(mainText, statusFont(s))
+        return statusIcon != nil ? (BubbleView.iconSize + BubbleView.statusIconGap) * s + tw : tw
     }
 
-    /// 气泡内容需要的宽度（含内边距与阴影）
+    /// 第二行自然宽度：会话标题 + 分隔符 + 时间
+    private func line2NaturalWidth(_ s: CGFloat) -> CGFloat {
+        let titleW = textWidth(sessionTitle, sessionFont(s))
+        let sep = (sessionTitle.isEmpty || timeText.isEmpty) ? "" : " · "
+        let sepW = textWidth(sep, sessionFont(s))
+        let timeW = timeText.isEmpty ? 0 : textWidth(timeText, timeFont(s))
+        return titleW + sepW + timeW
+    }
+
+    /// 气泡需要的总宽度（含边框和内边距），最窄 150、最宽 260
     func measuredWidth(_ s: CGFloat) -> CGFloat {
-        let w = max(line1Width(s), textWidth(sessionText, sessionFont(s)), 40 * s)
-        return w + (BubbleView.padLeft + BubbleView.padRight + 3) * s
+        let content = max(line1NaturalWidth(s), line2NaturalWidth(s))
+        let chrome = (BubbleView.borderW * 2 + BubbleView.padLeft + BubbleView.padRight) * s
+        return min(BubbleView.maxWidth * s, max(BubbleView.minWidth * s, content + chrome))
     }
 
     private func accentColor() -> NSColor {
@@ -102,48 +175,108 @@ final class BubbleView: NSView {
         }
     }
 
-    private func animationInterval() -> Double? {
+    private func needsAnimation() -> Bool {
         switch mood {
-        case .working: return 0.5
-        case .thinking: return 0.6
-        case .waiting: return 0.3
-        case .error: return 0.2
-        case .success: return 0.4
-        default: return nil
+        case .working, .thinking, .waiting, .error, .success: return true
+        default: return false
         }
     }
 
-    /// 根据状态启停步进动画；同状态复用定时器，避免刷新重置相位造成闪动
+    /// 根据状态启停动效；同状态复用定时器，避免刷新重置相位造成闪动
     func syncAnimation() {
-        guard visible, let interval = animationInterval() else {
+        guard visible, needsAnimation() else {
             animTimer?.invalidate()
             animTimer = nil
             animMood = nil
-            phase = false
             return
         }
         if animTimer != nil && animMood == mood { return }
         animTimer?.invalidate()
         animMood = mood
-        phase = false
-        let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+        animStart = nowSec()
+        let t = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             guard let self = self, self.visible else { return }
-            self.phase.toggle()
             self.needsDisplay = true
         }
         RunLoop.main.add(t, forMode: .common)
         animTimer = t
     }
 
+    // ---------- 动效计算（时间驱动，对应原型里的 CSS 关键帧） ----------
+
+    private var animElapsed: Double { nowSec() - animStart }
+
+    private func easeInOut(_ p: Double) -> Double {
+        let x = min(max(p, 0), 1)
+        return x * x * (3 - 2 * x)
+    }
+
+    /// 干活中扳手：0.5s 一步的上下浮动
+    private func statusBobLift() -> CGFloat {
+        let t = animElapsed.truncatingRemainder(dividingBy: 1.0)
+        if t < 0.5 { return t < 0.25 ? 0 : 0.5 }
+        return t < 0.75 ? 1.0 : 0.5
+    }
+
+    /// 子任务波浪：1.2s 周期、每个元素晚 0.08s，前 30% 升 3px，30%~60% 落回，之后停住
+    private func waveLift(index: Int) -> CGFloat {
+        let raw = animElapsed - Double(index) * 0.08
+        if raw < 0 { return 0 }
+        let t = raw.truncatingRemainder(dividingBy: 1.2)
+        let f = t / 1.2
+        if f < 0.3 { return CGFloat(easeInOut(f / 0.3)) * 3 }
+        if f < 0.6 { return CGFloat(1 - easeInOut((f - 0.3) / 0.3)) * 3 }
+        return 0
+    }
+
+    /// 思考中 / 等你确认：图标每 0.3s 闪一下
+    private func blinkOpacity() -> CGFloat {
+        let t = animElapsed.truncatingRemainder(dividingBy: 0.6)
+        if t >= 0.15 && t < 0.45 { return 0.35 }
+        return 1
+    }
+
+    /// 出错：图标左右抖 1px
+    private func shakeDX() -> CGFloat {
+        let t = animElapsed.truncatingRemainder(dividingBy: 0.4)
+        return (t >= 0.1 && t < 0.3) ? 1 : 0
+    }
+
+    /// 搞定啦：对勾分 8 步跳起再落下（最高 3px）
+    private func hopLift() -> CGFloat {
+        let t = animElapsed.truncatingRemainder(dividingBy: 0.8)
+        let step = Int(t / 0.1) % 8
+        let values: [CGFloat] = [0, 0.75, 1.5, 2.25, 3, 2.25, 1.5, 0.75]
+        return values[step]
+    }
+
+    private static let pix: [String: [String]] = [
+        "terminal": ["........", "#.......", ".#......", "..#.....", ".#......", "#.......", "....####", "........"],
+        "pencil":   ["......##", "........", "....###.", "...##...", "..##....", ".##.....", "##......", "#......."],
+        "search":   ["..####..", ".#....#.", ".#....#.", ".#....#.", "..####.#", ".....#.#", "......##", "........"],
+        "doc":      [".######.", ".#....#.", ".#.##.#.", ".#....#.", ".#.###.#", ".#....#.", ".######.", "........"],
+        "check":    ["......##", ".....##.", "#...##..", "##.##...", ".###....", "..#.....", "........", "........"],
+        "bang":     ["...##...", "...##...", "...##...", "...##...", "...##...", "........", "...##...", "...##..."],
+        "cross":    ["##....##", "###..###", ".######.", "..####..", "..####..", ".######.", "###..###", "##....##"],
+        "dots":     ["........", "........", "........", "##.##.##", "........", "........", "........", "........"],
+        "gear":     ["...##...", ".#.##.#.", "..####..", "##.##.##", "##.##.##", "..####..", ".#.##.#.", "...##..."],
+        "bulb":     ["..####..", ".######.", "########", "########", ".######.", "..####..", "..####..", "...##..."],
+        "wrench":   ["............", "......###...", ".....###....", ".....##...#.", ".....###.##.", ".....######.", "....######..", "...###......", "..###.......", ".###........", "###.........", "##.........."],
+    ]
+
     private func drawPixelIcon(_ name: String, in rect: NSRect, color: NSColor) {
-        guard let rows = BubbleView.pix[name] else { return }
-        let cell = rect.width / 8.0
+        guard let rows = BubbleView.pix[name], let first = rows.first else { return }
+        let rowCount = rows.count
+        let colCount = first.count
+        let cell = min(rect.width / CGFloat(colCount), rect.height / CGFloat(rowCount))
+        let originX = rect.midX - cell * CGFloat(colCount) / 2
+        let originY = rect.midY - cell * CGFloat(rowCount) / 2
         color.setFill()
         for (y, row) in rows.enumerated() {
             for (x, ch) in row.enumerated() where ch == "#" {
                 let r = NSRect(
-                    x: rect.minX + CGFloat(x) * cell,
-                    y: rect.minY + CGFloat(7 - y) * cell,
+                    x: originX + CGFloat(x) * cell,
+                    y: originY + CGFloat(rowCount - 1 - y) * cell,
                     width: cell + 0.35,
                     height: cell + 0.35
                 )
@@ -152,107 +285,196 @@ final class BubbleView: NSView {
         }
     }
 
+    /// 搞定啦：彩色像素碎片从气泡顶部向上迸出
+    private func drawConfetti(midX: CGFloat, originY: CGFloat, s: CGFloat) {
+        let elapsed = animElapsed
+        let verticalScale: CGFloat = 0.8   // 窗口上方留给彩带的空间有限，纵向幅度略压
+        let size = 4 * s
+        for (i, off) in BubbleView.confettiOffsets.enumerated() {
+            let local = elapsed - Double(i) * 0.08
+            if local < 0 { continue }
+            let t = local.truncatingRemainder(dividingBy: 1.6)
+            let p = min(7.0 / 8.0, floor(t / 1.6 * 8) / 8)
+            var alpha: CGFloat = 1
+            let fadeStart = 1.6 * 0.7
+            if t >= fadeStart {
+                let fp = (t - fadeStart) / (1.6 - fadeStart)
+                let fadeStep = floor(min(7.0, fp * 8)) / 8
+                alpha = CGFloat(1 - fadeStep)
+            }
+            guard alpha > 0.01 else { continue }
+            let dx = off.x * CGFloat(p) * s
+            let up = (-off.y) * CGFloat(p) * verticalScale * s
+            let rect = NSRect(x: midX + dx, y: originY - size + up, width: size, height: size)
+            BubbleView.confettiColors[i % BubbleView.confettiColors.count].withAlphaComponent(alpha).setFill()
+            NSBezierPath(rect: rect).fill()
+        }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard visible else { return }
         let s = uiScale
-        let ink = NSColor(calibratedRed: 244/255, green: 239/255, blue: 224/255, alpha: 1)
-        let panel = NSColor(calibratedRed: 21/255, green: 18/255, blue: 43/255, alpha: 0.96)
-        let muted = NSColor(calibratedRed: 184/255, green: 176/255, blue: 221/255, alpha: 1)
-        let black = NSColor.black
-        let accent = accentColor()
-
+        let panelW = bounds.width - BubbleView.shadowDX * s
         let tailH = BubbleView.tailH * s
         let panelH = panelHeight(s)
-        let panelRect = NSRect(x: 1 * s, y: tailH + 2 * s, width: bounds.width - 3 * s, height: panelH)
+        let panelRect = NSRect(x: 0, y: tailH, width: panelW, height: panelH)
+        let radius = BubbleView.cornerRadius * s
+        let accent = accentColor()
 
-        // 硬阴影
-        black.setFill()
-        NSBezierPath(rect: panelRect.offsetBy(dx: 1.5 * s, dy: -1.5 * s)).fill()
+        // 右下 2px 纯黑硬阴影
+        let shadowRect = NSRect(
+            x: panelRect.minX + BubbleView.shadowDX * s,
+            y: panelRect.minY - BubbleView.shadowDY * s,
+            width: panelRect.width,
+            height: panelRect.height
+        )
+        NSColor.black.setFill()
+        NSBezierPath(roundedRect: shadowRect, xRadius: radius, yRadius: radius).fill()
 
-        // 像素对话尾巴
-        let tw = 10 * s
-        let tx = bounds.midX - tw / 2
-        let tailPath = NSBezierPath()
-        tailPath.move(to: NSPoint(x: tx, y: panelRect.minY + 1))
-        tailPath.line(to: NSPoint(x: tx + 2.5 * s, y: 1 * s))
-        tailPath.line(to: NSPoint(x: tx + tw - 2.5 * s, y: 1 * s))
-        tailPath.line(to: NSPoint(x: tx + tw, y: panelRect.minY + 1))
-        tailPath.close()
-        panel.setFill()
-        tailPath.fill()
-        ink.setStroke()
-        tailPath.lineWidth = 1.6 * s
-        tailPath.stroke()
-        panel.setFill()
-        NSBezierPath(rect: NSRect(x: tx + 1.6 * s, y: panelRect.minY - 0.2 * s, width: tw - 3.2 * s, height: 2.4 * s)).fill()
+        // 面板底色 + 2px 米白描边
+        BubbleView.panelColor.setFill()
+        NSBezierPath(roundedRect: panelRect, xRadius: radius, yRadius: radius).fill()
+        let borderInset = BubbleView.borderW * s / 2
+        let borderPath = NSBezierPath(
+            roundedRect: panelRect.insetBy(dx: borderInset, dy: borderInset),
+            xRadius: max(0, radius - borderInset),
+            yRadius: max(0, radius - borderInset)
+        )
+        BubbleView.inkColor.setStroke()
+        borderPath.lineWidth = BubbleView.borderW * s
+        borderPath.stroke()
 
-        // 面板
-        panel.setFill()
-        NSBezierPath(rect: panelRect).fill()
-        ink.setStroke()
-        let framePath = NSBezierPath(rect: panelRect.insetBy(dx: 0.8 * s, dy: 0.8 * s))
-        framePath.lineWidth = 1.6 * s
-        framePath.stroke()
+        // 底部尖头尾巴：外层米白三角做描边，内层深色三角做填充
+        let midX = panelRect.midX
+        let baseY = panelRect.minY
+        let outer = NSBezierPath()
+        outer.move(to: NSPoint(x: midX - BubbleView.tailHalfW * s, y: baseY))
+        outer.line(to: NSPoint(x: midX + BubbleView.tailHalfW * s, y: baseY))
+        outer.line(to: NSPoint(x: midX, y: baseY - BubbleView.tailH * s))
+        outer.close()
+        BubbleView.inkColor.setFill()
+        outer.fill()
+        let inner = NSBezierPath()
+        inner.move(to: NSPoint(x: midX - BubbleView.tailInnerHalfW * s, y: baseY))
+        inner.line(to: NSPoint(x: midX + BubbleView.tailInnerHalfW * s, y: baseY))
+        inner.line(to: NSPoint(x: midX, y: baseY - BubbleView.tailInnerH * s))
+        inner.close()
+        BubbleView.panelColor.setFill()
+        inner.fill()
 
-        let left = panelRect.minX + BubbleView.padLeft * s
-        let right = panelRect.maxX - BubbleView.padRight * s
-        let style = NSMutableParagraphStyle()
-        style.lineBreakMode = .byTruncatingTail
-        style.alignment = .left
+        let contentLeft = panelRect.minX + (BubbleView.borderW + BubbleView.padLeft) * s
+        let contentRight = panelRect.maxX - (BubbleView.borderW + BubbleView.padRight) * s
+        let contentW = contentRight - contentLeft
+        let innerTop = panelRect.maxY - BubbleView.borderW * s
+        let line1Top = innerTop - BubbleView.padTop * s
+        let line1MidY = line1Top - BubbleView.line1H * s / 2
+        let dividerY = line1Top - BubbleView.line1H * s - BubbleView.dividerTop * s
+        let line2Top = dividerY - (BubbleView.dividerH + BubbleView.dividerBottom) * s
+        let line2MidY = line2Top - BubbleView.line2H * s / 2
 
-        // ---------- 第一行：干活中 = 子任务；其他状态 = 状态文字 ----------
-        let line1H = 14 * s
-        let line1Y = panelRect.maxY - 6 * s - line1H
-        var blink: CGFloat = 1
-        if mood == .thinking || mood == .waiting { blink = phase ? 0.45 : 1 }
+        // ---------- 第一行：干活中 = 子任务；其他状态 = 状态图标 + 文字 ----------
+        let line1Rect = NSRect(x: contentLeft, y: line1Top - BubbleView.line1H * s, width: contentW, height: BubbleView.line1H * s)
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(rect: line1Rect.insetBy(dx: 0, dy: -2 * s)).addClip()
+
         if !items.isEmpty {
-            let chipAttrs: [NSAttributedString.Key: Any] = [.font: chipFont(s), .foregroundColor: ink, .paragraphStyle: style]
-            let mutedAttrs: [NSAttributedString.Key: Any] = [.font: chipFont(s), .foregroundColor: muted, .paragraphStyle: style]
-            let bob: CGFloat = phase ? 1 * s : 0
-            var x = left
+            let font = chipFont(s)
+            let mFont = moreFont(s)
+            var x = contentLeft
+            var k = 0   // 波浪顺序：每个子任务的图标和每个字依次编号
             for (i, it) in items.enumerated() {
                 if i > 0 { x += BubbleView.chipGap * s }
-                let txt = chipText(it) as NSString
-                let tw = txt.size(withAttributes: chipAttrs).width
                 if it.more > 0 {
-                    txt.draw(in: NSRect(x: x, y: line1Y, width: tw + 2, height: line1H), withAttributes: mutedAttrs)
-                    x += tw
+                    let label = "+\(it.more)"
+                    drawText(label, x: x, midY: line1MidY, font: mFont, color: BubbleView.subColor)
+                    x += textWidth(label, mFont)
                     continue
                 }
-                let iconRect = NSRect(x: x, y: line1Y + (line1H - 12 * s) / 2 + bob, width: 12 * s, height: 12 * s)
+                let iconLift = waveLift(index: k) * s
+                k += 1
+                let iconRect = NSRect(
+                    x: x,
+                    y: line1MidY - BubbleView.iconSize * s / 2 + iconLift,
+                    width: BubbleView.iconSize * s,
+                    height: BubbleView.iconSize * s
+                )
                 drawPixelIcon(it.icon, in: iconRect, color: accent)
-                x += 16 * s
-                txt.draw(in: NSRect(x: x, y: line1Y, width: tw + 2, height: line1H), withAttributes: chipAttrs)
-                x += tw
+                x += (BubbleView.iconSize + BubbleView.chipIconGap) * s
+                for ch in chipText(it) {
+                    let lift = waveLift(index: k) * s
+                    k += 1
+                    let glyph = String(ch)
+                    drawText(glyph, x: x, midY: line1MidY, font: font, color: BubbleView.inkColor, lift: lift)
+                    x += textWidth(glyph, font)
+                }
             }
         } else {
-            var statusX = left
+            var x = contentLeft
             if let iconName = statusIcon {
-                let side = 12 * s
-                var iconRect = NSRect(x: left, y: line1Y + (line1H - side) / 2, width: side, height: side)
-                if mood == .error { iconRect.origin.x += phase ? 1 * s : -0.5 * s }
-                drawPixelIcon(iconName, in: iconRect, color: accent.withAlphaComponent(blink))
-                if mood == .success && phase {
-                    let spark: CGFloat = 2 * s
-                    ink.setFill()
-                    NSBezierPath(rect: NSRect(x: iconRect.minX - 3 * s, y: iconRect.maxY - spark + 1 * s, width: spark, height: spark)).fill()
-                    NSBezierPath(rect: NSRect(x: iconRect.maxX + 1 * s, y: iconRect.maxY - 2 * s, width: spark, height: spark)).fill()
+                var dx: CGFloat = 0
+                var lift: CGFloat = 0
+                var alpha: CGFloat = 1
+                switch mood {
+                case .working:
+                    lift = statusBobLift() * s
+                case .thinking, .waiting:
+                    alpha = blinkOpacity()
+                case .error:
+                    dx = shakeDX() * s
+                case .success:
+                    lift = hopLift() * s
+                default:
+                    break
                 }
-                statusX = left + 15 * s
+                let iconRect = NSRect(
+                    x: x + dx,
+                    y: line1MidY - BubbleView.iconSize * s / 2 + lift,
+                    width: BubbleView.iconSize * s,
+                    height: BubbleView.iconSize * s
+                )
+                drawPixelIcon(iconName, in: iconRect, color: accent.withAlphaComponent(alpha))
+                x += (BubbleView.iconSize + BubbleView.statusIconGap) * s
             }
-            (mainText as NSString).draw(
-                in: NSRect(x: statusX, y: line1Y, width: right - statusX, height: line1H),
-                withAttributes: [.font: statusFont(s), .foregroundColor: accent.withAlphaComponent(blink), .paragraphStyle: style]
-            )
+            drawText(mainText, x: x, midY: line1MidY, font: statusFont(s), color: accent)
         }
 
-        // ---------- 第二行：会话 · 时间 ----------
-        let line2H = 12 * s
-        let line2Y = line1Y - BubbleView.rowGap * s - line2H
-        (sessionText as NSString).draw(
-            in: NSRect(x: left, y: line2Y, width: right - left, height: line2H),
-            withAttributes: [.font: sessionFont(s), .foregroundColor: muted, .paragraphStyle: style]
-        )
+        NSGraphicsContext.restoreGraphicsState()
+
+        // ---------- 虚线分隔线 ----------
+        let dash = NSBezierPath()
+        let divY = dividerY - BubbleView.dividerH * s / 2
+        dash.move(to: NSPoint(x: contentLeft, y: divY))
+        dash.line(to: NSPoint(x: contentRight, y: divY))
+        dash.lineWidth = BubbleView.dividerH * s
+        dash.setLineDash([3 * s, 3 * s], count: 2, phase: 0)
+        BubbleView.dividerColor.setStroke()
+        dash.stroke()
+
+        // ---------- 第二行：会话标题 · 时间（标题过长截断，时间固定保留） ----------
+        let sFont = sessionFont(s)
+        let tFont = timeFont(s)
+        let sep = (sessionTitle.isEmpty || timeText.isEmpty) ? "" : " · "
+        let sepW = textWidth(sep, sFont)
+        let timeW = timeText.isEmpty ? 0 : textWidth(timeText, tFont)
+        let titleMaxW = max(0, contentW - sepW - timeW)
+        let titleShown = truncate(sessionTitle, font: sFont, maxWidth: titleMaxW)
+        var lx = contentLeft
+        if !titleShown.isEmpty {
+            drawText(titleShown, x: lx, midY: line2MidY, font: sFont, color: BubbleView.subColor)
+            lx += textWidth(titleShown, sFont)
+        }
+        if !sep.isEmpty {
+            drawText(sep, x: lx, midY: line2MidY, font: sFont, color: BubbleView.subColor)
+            lx += sepW
+        }
+        if !timeText.isEmpty {
+            drawText(timeText, x: lx, midY: line2MidY, font: tFont, color: BubbleView.timeColor)
+        }
+
+        // ---------- 搞定啦：彩带碎片 ----------
+        if mood == .success {
+            drawConfetti(midX: midX, originY: innerTop, s: s)
+        }
     }
 }
 
@@ -314,14 +536,13 @@ final class PetView: NSView {
         layoutBubble()
     }
 
-    /// 像素气泡：宽度取三行里最宽的一行，上限 230px，水平居中
+    /// 气泡：宽度随内容自适应（150~260px），水平居中；顶部留彩带空间
     private func layoutBubble() {
         let s = scale
-        let contentW = bubbleView.measuredWidth(s)
-        let maxW = min(230 * s, bounds.width - 8 * s)
-        let width = min(maxW, max(110 * s, contentW))
-        let height = (BubbleView.tailH + 2) * s + bubbleView.panelHeight(s) + 2 * s
-        let bubbleX = (bounds.width - width) / 2
+        let panelW = bubbleView.measuredWidth(s)
+        let width = panelW + BubbleView.shadowDX * s
+        let height = (BubbleView.tailH + BubbleView.headroom) * s + bubbleView.panelHeight(s)
+        let bubbleX = (bounds.width - panelW) / 2
         let bubbleY = stageView.frame.maxY - 6 * s
         bubbleView.frame = NSRect(x: bubbleX, y: bubbleY, width: width, height: height)
         bubbleView.needsDisplay = true
@@ -338,7 +559,10 @@ final class PetView: NSView {
         )
         var rects = [fishHit]
         if bubbleView.alphaValue > 0.05 {
-            rects.append(bubbleView.frame)
+            let f = bubbleView.frame
+            let visibleW = f.width - BubbleView.shadowDX * s
+            let visibleH = f.height - BubbleView.headroom * s
+            rects.append(NSRect(x: f.minX, y: f.minY, width: visibleW, height: visibleH))
         }
         return rects
     }
@@ -369,7 +593,8 @@ final class PetView: NSView {
             let timeText = bubbleTimeText(st)
             let newItems = bubbleItems(st)
             bubbleView.mainText = statusText
-            bubbleView.sessionText = [sessionText, timeText].filter { !$0.isEmpty }.joined(separator: " · ")
+            bubbleView.sessionTitle = sessionText
+            bubbleView.timeText = timeText
             bubbleView.statusIcon = bubbleStatusIcon(st)
             bubbleView.mood = st.mood
             bubbleView.items = newItems
@@ -482,8 +707,8 @@ final class PetView: NSView {
             counts[pixelIconKey(task.toolKey), default: 0] += 1
         }
         let priority = ["terminal", "pencil", "search", "doc", "bang", "gear"]
-        var order = priority.filter { counts[$0] != nil }
-        if order.isEmpty { order.append("gear") }
+        let order = priority.filter { counts[$0] != nil }
+        if order.isEmpty { return [] }
         var arr = order.prefix(3).map {
             BubbleView.BuffItem(icon: $0, label: bubbleActionLabel($0), stack: counts[$0] ?? 1, more: 0)
         }
@@ -495,6 +720,7 @@ final class PetView: NSView {
 
     private func bubbleStatusIcon(_ st: RuntimeState) -> String? {
         switch st.mood {
+        case .working: return "wrench"
         case .thinking: return "bulb"
         case .result: return "doc"
         case .waiting: return "bang"
@@ -522,8 +748,7 @@ final class PetView: NSView {
         switch st.mood {
         case .working, .thinking, .result, .waiting:
             if st.count > 1 { return "\(st.count) 个对话" }
-            var title = st.title
-            if title.count > 14 { title = String(title.prefix(14)) + "…" }
+            let title = st.title
             return title.isEmpty ? "未命名对话" : title
         case .success:
             return st.title.isEmpty ? "刚刚完成" : st.title
