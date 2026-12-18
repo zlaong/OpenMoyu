@@ -24,6 +24,7 @@ final class BubbleView: NSView {
     var items: [BuffItem] = []      // 干活中的第一行：子任务（图标 + 文字 + 数量）
     var visible: Bool = false
     var uiScale: CGFloat = 1.0
+    var bubbleOpacity: CGFloat = 1.0
 
     private var animTimer: Timer?
     private var animMood: Mood?
@@ -342,38 +343,71 @@ final class BubbleView: NSView {
         darkTail.close()
         darkTail.fill()
 
-        // 面板底色 + 2px 米白描边
-        BubbleView.panelColor.setFill()
-        NSBezierPath(roundedRect: panelRect, xRadius: radius, yRadius: radius).fill()
+        // 尾口多边形：底边描边在尾口处断开，尾巴内部与面板连通
+        let mouthY = baseY + BubbleView.borderW * s
+        let innerW = BubbleView.tailInnerHalfW * s
+        let mouth = NSBezierPath()
+        mouth.move(to: NSPoint(x: midX - innerW, y: mouthY))
+        mouth.line(to: NSPoint(x: midX + innerW, y: mouthY))
+        mouth.line(to: NSPoint(x: midX + innerW, y: baseY))
+        mouth.line(to: NSPoint(x: midX, y: baseY - BubbleView.tailInnerH * s))
+        mouth.line(to: NSPoint(x: midX - innerW, y: baseY))
+        mouth.close()
+
+        // 先抠出内部透明区域，避免阴影 / 黑轮廓从半透明底色后面透出来
+        if let cg = NSGraphicsContext.current?.cgContext {
+            cg.saveGState()
+            cg.setBlendMode(.clear)
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: panelRect, xRadius: radius, yRadius: radius).fill()
+            mouth.fill()
+            cg.restoreGState()
+        }
+
+        // 面板底色 + 尾巴内部：整体按透明度合成，文字和描边保持不透明
+        let opacity = max(0, min(1, bubbleOpacity))
+        if let cg = NSGraphicsContext.current?.cgContext {
+            cg.saveGState()
+            cg.setAlpha(opacity)
+            cg.beginTransparencyLayer(auxiliaryInfo: nil)
+            BubbleView.panelColor.setFill()
+            NSBezierPath(roundedRect: panelRect, xRadius: radius, yRadius: radius).fill()
+            mouth.fill()
+            cg.endTransparencyLayer()
+            cg.restoreGState()
+        }
+
+        // 2px 米白描边（尾口处断开）
         let borderInset = BubbleView.borderW * s / 2
         let borderPath = NSBezierPath(
             roundedRect: panelRect.insetBy(dx: borderInset, dy: borderInset),
             xRadius: max(0, radius - borderInset),
             yRadius: max(0, radius - borderInset)
         )
+        let borderClip = NSBezierPath(rect: bounds.insetBy(dx: -2, dy: -2))
+        borderClip.append(mouth)
+        borderClip.windingRule = .evenOdd
+        NSGraphicsContext.saveGraphicsState()
+        borderClip.addClip()
         BubbleView.inkColor.setStroke()
         borderPath.lineWidth = BubbleView.borderW * s
         borderPath.stroke()
+        NSGraphicsContext.restoreGraphicsState()
 
-        // 底部尖头尾巴：米白三角做描边，内层深色三角做填充
+        // 底部尖头尾巴：米白三角做描边，内层由面板底色填充
         let creamTail = NSBezierPath()
         creamTail.move(to: NSPoint(x: midX - BubbleView.tailHalfW * s, y: baseY))
         creamTail.line(to: NSPoint(x: midX + BubbleView.tailHalfW * s, y: baseY))
         creamTail.line(to: NSPoint(x: midX, y: baseY - (BubbleView.tailH - BubbleView.outlineW) * s))
         creamTail.close()
+        let tailClip = NSBezierPath(rect: bounds.insetBy(dx: -2, dy: -2))
+        tailClip.append(mouth)
+        tailClip.windingRule = .evenOdd
+        NSGraphicsContext.saveGraphicsState()
+        tailClip.addClip()
         BubbleView.inkColor.setFill()
         creamTail.fill()
-        // 尾巴内部和气泡面板连通：把底边描边在尾口处断开
-        let inner = NSBezierPath()
-        let mouthY = baseY + BubbleView.borderW * s
-        inner.move(to: NSPoint(x: midX - BubbleView.tailInnerHalfW * s, y: mouthY))
-        inner.line(to: NSPoint(x: midX + BubbleView.tailInnerHalfW * s, y: mouthY))
-        inner.line(to: NSPoint(x: midX + BubbleView.tailInnerHalfW * s, y: baseY))
-        inner.line(to: NSPoint(x: midX, y: baseY - BubbleView.tailInnerH * s))
-        inner.line(to: NSPoint(x: midX - BubbleView.tailInnerHalfW * s, y: baseY))
-        inner.close()
-        BubbleView.panelColor.setFill()
-        inner.fill()
+        NSGraphicsContext.restoreGraphicsState()
 
         let contentLeft = panelRect.minX + (BubbleView.borderW + BubbleView.padLeft) * s
         let contentRight = panelRect.maxX - (BubbleView.borderW + BubbleView.padRight) * s
@@ -610,6 +644,7 @@ final class PetView: NSView {
             bubbleView.timeText = timeText
             bubbleView.statusIcon = bubbleStatusIcon(st)
             bubbleView.mood = st.mood
+            bubbleView.bubbleOpacity = CGFloat(st.bubbleOpacity)
             bubbleView.items = newItems
             // 悬停提示：气泡里放不下的每个任务明细在这里逐条列出
             var tipParts: [String] = [statusText + (timeText.isEmpty ? "" : " · " + timeText)]

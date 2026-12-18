@@ -167,6 +167,26 @@ struct SettingsView: View {
                 .padding(.trailing, 56)
             }
 
+            section(title: "气泡透明度") {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 12) {
+                        Slider(value: Binding(
+                            get: { app.settingsSnapshot.bubbleOpacity },
+                            set: { app.setBubbleOpacity($0) }
+                        ), in: 0.3...1.0, step: 0.05)
+                        .accentColor(accent)
+                        Text("\(Int((snap.bubbleOpacity * 100).rounded()))%")
+                            .font(.system(size: 13).monospacedDigit())
+                            .foregroundColor(accent)
+                            .frame(width: 46, alignment: .trailing)
+                    }
+                    Text("只调整气泡底色和尾巴内部的透明程度，文字和描边保持清晰。")
+                        .font(.system(size: 11))
+                        .foregroundColor(muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
             Text("素材署名与许可：角色立绘来自 crosspet（CC BY-NC-SA 4.0），动作来自 aboutme-pets，DeepSeek 蓝毛小女仆动画来自 dsh-pet。仅限个人与非商业使用，公开分享须保留署名并采用相同许可。")
                 .font(.system(size: 10.5))
                 .foregroundColor(Color(red: 127/255, green: 146/255, blue: 174/255))

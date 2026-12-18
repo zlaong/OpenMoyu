@@ -200,6 +200,7 @@ final class PetController: NSObject, ObservableObject {
         if config.skinMode != "fixed" { config.skinMode = "auto" }
         if manifest.skins[config.skinId] == nil { config.skinId = "deepseek" }
         config.scale = min(1.8, max(0.6, config.scale))
+        config.bubbleOpacity = min(1.0, max(0.3, config.bubbleOpacity))
         saveConfig()
     }
 
@@ -735,7 +736,8 @@ final class PetController: NSObject, ObservableObject {
         return RuntimeState(
             mood: mood, count: actives.count, title: title, model: model, tool: tool, toolKey: toolKey, tasks: tasks,
             activeModels: activeModels, skinId: effectiveSkinId, skinMode: config.skinMode,
-            scale: config.scale, since: moodSince, error: offline ? (offlineError ?? "连接失败") : nil, now: now
+            scale: config.scale, bubbleOpacity: config.bubbleOpacity,
+            since: moodSince, error: offline ? (offlineError ?? "连接失败") : nil, now: now
         )
     }
 
@@ -1061,6 +1063,14 @@ final class PetController: NSObject, ObservableObject {
         publishState(force: true)
     }
 
+    func setBubbleOpacity(_ value: Double) {
+        let v = min(1.0, max(0.3, value))
+        guard abs(v - config.bubbleOpacity) > 0.001 else { return }
+        config.bubbleOpacity = v
+        saveConfig()
+        publishState(force: true)
+    }
+
     func setPetVisible(_ visible: Bool) {
         config.petVisible = visible
         saveConfig()
@@ -1115,6 +1125,7 @@ final class PetController: NSObject, ObservableObject {
         snap.skinId = config.skinId
         snap.effectiveSkinId = effectiveSkinId
         snap.scale = config.scale
+        snap.bubbleOpacity = config.bubbleOpacity
         snap.skins = skinOrder.compactMap { id in
             guard let def = skinTable[id] else { return nil }
             return SkinOption(id: id, label: def.label, modelLabel: def.modelLabel)

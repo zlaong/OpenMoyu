@@ -18,9 +18,10 @@ struct PetConfig: Codable {
     var skinMode: String = "auto"
     var skinId: String = "deepseek"
     var scale: Double = 1.0
+    var bubbleOpacity: Double = 1.0
 
     enum CodingKeys: String, CodingKey {
-        case connectionMode, opencodeUrl, opencodePassword, tokenHubUrl, petVisible, alwaysOnTop, pos, skinMode, skinId, scale
+        case connectionMode, opencodeUrl, opencodePassword, tokenHubUrl, petVisible, alwaysOnTop, pos, skinMode, skinId, scale, bubbleOpacity
     }
 
     init() {}
@@ -45,6 +46,7 @@ struct PetConfig: Codable {
         skinMode = try c.decodeIfPresent(String.self, forKey: .skinMode) ?? "auto"
         skinId = try c.decodeIfPresent(String.self, forKey: .skinId) ?? "deepseek"
         scale = try c.decodeIfPresent(Double.self, forKey: .scale) ?? 1.0
+        bubbleOpacity = try c.decodeIfPresent(Double.self, forKey: .bubbleOpacity) ?? 1.0
     }
 }
 
@@ -126,6 +128,7 @@ struct RuntimeState {
     var skinId: String
     var skinMode: String
     var scale: Double
+    var bubbleOpacity: Double
     var since: Double
     var error: String?
     var now: Double
@@ -142,6 +145,7 @@ struct SettingsSnapshot: Equatable {
     var skinId: String = "deepseek"
     var effectiveSkinId: String = "deepseek"
     var scale: Double = 1.0
+    var bubbleOpacity: Double = 1.0
     var skins: [SkinOption] = []
     var activeModels: [ActiveModelInfo] = []
     var mood: Mood = .connecting
