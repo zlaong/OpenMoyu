@@ -45,10 +45,11 @@ final class BubbleView: NSView {
     private static let statusIconGap: CGFloat = 6
     private static let chipIconGap: CGFloat = 5
     private static let cornerRadius: CGFloat = 4
-    static let tailH: CGFloat = 10
+    static let outlineW: CGFloat = 1
+    static let tailH: CGFloat = 11
     static let shadowDX: CGFloat = 2
     private static let shadowDY: CGFloat = 2
-    static let headroom: CGFloat = 29
+    static let headroom: CGFloat = 28
     private static let minWidth: CGFloat = 150
     private static let maxWidth: CGFloat = 260
     private static let tailHalfW: CGFloat = 8
@@ -314,22 +315,32 @@ final class BubbleView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard visible else { return }
         let s = uiScale
-        let panelW = bounds.width - BubbleView.shadowDX * s
+        let outline = BubbleView.outlineW * s
+        let panelW = bounds.width - outline * 2 - BubbleView.shadowDX * s
         let tailH = BubbleView.tailH * s
         let panelH = panelHeight(s)
-        let panelRect = NSRect(x: 0, y: tailH, width: panelW, height: panelH)
+        let panelRect = NSRect(x: outline, y: tailH, width: panelW, height: panelH)
         let radius = BubbleView.cornerRadius * s
         let accent = accentColor()
+        let outerRect = panelRect.insetBy(dx: -outline, dy: -outline)
 
         // 右下 2px 纯黑硬阴影
-        let shadowRect = NSRect(
-            x: panelRect.minX + BubbleView.shadowDX * s,
-            y: panelRect.minY - BubbleView.shadowDY * s,
-            width: panelRect.width,
-            height: panelRect.height
-        )
+        let shadowRect = outerRect.offsetBy(dx: BubbleView.shadowDX * s, dy: -BubbleView.shadowDY * s)
         NSColor.black.setFill()
-        NSBezierPath(roundedRect: shadowRect, xRadius: radius, yRadius: radius).fill()
+        NSBezierPath(roundedRect: shadowRect, xRadius: radius + outline, yRadius: radius + outline).fill()
+
+        // 最外层 1px 黑色轮廓：让米白描边在白色背景上也能看清
+        NSBezierPath(roundedRect: outerRect, xRadius: radius + outline, yRadius: radius + outline).fill()
+
+        // 底部尖头尾巴的黑色轮廓三角
+        let midX = panelRect.midX
+        let baseY = panelRect.minY
+        let darkTail = NSBezierPath()
+        darkTail.move(to: NSPoint(x: midX - (BubbleView.tailHalfW + BubbleView.outlineW) * s, y: baseY))
+        darkTail.line(to: NSPoint(x: midX + (BubbleView.tailHalfW + BubbleView.outlineW) * s, y: baseY))
+        darkTail.line(to: NSPoint(x: midX, y: baseY - BubbleView.tailH * s))
+        darkTail.close()
+        darkTail.fill()
 
         // 面板底色 + 2px 米白描边
         BubbleView.panelColor.setFill()
@@ -344,20 +355,22 @@ final class BubbleView: NSView {
         borderPath.lineWidth = BubbleView.borderW * s
         borderPath.stroke()
 
-        // 底部尖头尾巴：外层米白三角做描边，内层深色三角做填充
-        let midX = panelRect.midX
-        let baseY = panelRect.minY
-        let outer = NSBezierPath()
-        outer.move(to: NSPoint(x: midX - BubbleView.tailHalfW * s, y: baseY))
-        outer.line(to: NSPoint(x: midX + BubbleView.tailHalfW * s, y: baseY))
-        outer.line(to: NSPoint(x: midX, y: baseY - BubbleView.tailH * s))
-        outer.close()
+        // 底部尖头尾巴：米白三角做描边，内层深色三角做填充
+        let creamTail = NSBezierPath()
+        creamTail.move(to: NSPoint(x: midX - BubbleView.tailHalfW * s, y: baseY))
+        creamTail.line(to: NSPoint(x: midX + BubbleView.tailHalfW * s, y: baseY))
+        creamTail.line(to: NSPoint(x: midX, y: baseY - (BubbleView.tailH - BubbleView.outlineW) * s))
+        creamTail.close()
         BubbleView.inkColor.setFill()
-        outer.fill()
+        creamTail.fill()
+        // 尾巴内部和气泡面板连通：把底边描边在尾口处断开
         let inner = NSBezierPath()
-        inner.move(to: NSPoint(x: midX - BubbleView.tailInnerHalfW * s, y: baseY))
+        let mouthY = baseY + BubbleView.borderW * s
+        inner.move(to: NSPoint(x: midX - BubbleView.tailInnerHalfW * s, y: mouthY))
+        inner.line(to: NSPoint(x: midX + BubbleView.tailInnerHalfW * s, y: mouthY))
         inner.line(to: NSPoint(x: midX + BubbleView.tailInnerHalfW * s, y: baseY))
         inner.line(to: NSPoint(x: midX, y: baseY - BubbleView.tailInnerH * s))
+        inner.line(to: NSPoint(x: midX - BubbleView.tailInnerHalfW * s, y: baseY))
         inner.close()
         BubbleView.panelColor.setFill()
         inner.fill()
@@ -540,9 +553,9 @@ final class PetView: NSView {
     private func layoutBubble() {
         let s = scale
         let panelW = bubbleView.measuredWidth(s)
-        let width = panelW + BubbleView.shadowDX * s
+        let width = panelW + (BubbleView.outlineW * 2 + BubbleView.shadowDX) * s
         let height = (BubbleView.tailH + BubbleView.headroom) * s + bubbleView.panelHeight(s)
-        let bubbleX = (bounds.width - panelW) / 2
+        let bubbleX = (bounds.width - panelW) / 2 - BubbleView.outlineW * s
         let bubbleY = stageView.frame.maxY - 6 * s
         bubbleView.frame = NSRect(x: bubbleX, y: bubbleY, width: width, height: height)
         bubbleView.needsDisplay = true
