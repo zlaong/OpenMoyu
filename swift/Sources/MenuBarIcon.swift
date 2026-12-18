@@ -4,12 +4,17 @@ import AppKit
 /// 干活中：身后速度线，两帧左右错开；思考中：头顶问号；整理中：纸页；
 /// 等你 / 完成 / 出错：右上角感叹号、对勾、叉；离线：空心小鱼
 enum MenuBarIcon {
+    private static var cache: [String: NSImage] = [:]
+
     static func image(_ mood: Mood, frame: Bool) -> NSImage {
+        let key = "\(mood.rawValue)|\(frame)"
+        if let cached = cache[key] { return cached }
         let img = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
             draw(mood, frame: frame)
             return true
         }
         img.isTemplate = true
+        cache[key] = img
         return img
     }
 

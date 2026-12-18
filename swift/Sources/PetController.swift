@@ -1278,13 +1278,16 @@ final class PetController: NSObject, ObservableObject {
         let login = isLoginAtStartup()
         let modelsLine = (st?.activeModels ?? []).map { $0.modelLabel.isEmpty ? $0.label : $0.modelLabel }.joined(separator: "、")
         let menuKey = [label, st?.title ?? "", st?.model ?? "", st?.tool ?? "", "\(st?.activeModels.count ?? 0)", "\(st?.count ?? 0)", effectiveSkinId, config.skinMode, "\(config.petVisible)", "\(config.alwaysOnTop)", "\(login)", modelsLine, config.tokenHubUrl].joined(separator: "|")
-        item.button?.title = " " + shortLabel
+        let title = " " + shortLabel
+        if item.button?.title != title { item.button?.title = title }
         if menuBarMood != mood || menuBarTimer == nil {
-            item.button?.image = MenuBarIcon.image(mood, frame: false)
+            let img = MenuBarIcon.image(mood, frame: false)
+            if item.button?.image !== img { item.button?.image = img }
         }
         syncMenuBarAnimation(mood)
         let detail = (st?.title ?? "").isEmpty ? "" : " · " + shortTitle(st?.title ?? "", 40)
-        item.button?.toolTip = "OpenMoyu · \(label)\(detail)" + ((st?.tool ?? "").isEmpty ? "" : " · \(st?.tool ?? "")")
+        let tip = "OpenMoyu · \(label)\(detail)" + ((st?.tool ?? "").isEmpty ? "" : " · \(st?.tool ?? "")")
+        if item.button?.toolTip != tip { item.button?.toolTip = tip }
         if menuKey == lastMenuKey { return }
         lastMenuKey = menuKey
 

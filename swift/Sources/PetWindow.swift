@@ -29,6 +29,27 @@ final class BubbleView: NSView {
     private var animTimer: Timer?
     private var animMood: Mood?
     private var animStart: Double = 0
+    private var textWidthCache: [String: CGFloat] = [:]
+    private var lineHeightCache: [String: CGFloat] = [:]
+    private let foreground = BubbleForegroundView()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        foreground.owner = self
+        foreground.frame = bounds
+        foreground.autoresizingMask = [.width, .height]
+        addSubview(foreground)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var needsDisplay: Bool {
+        get { super.needsDisplay }
+        set {
+            super.needsDisplay = newValue
+            foreground.needsDisplay = newValue
+        }
+    }
 
     // 设计稿尺寸（1x 下的像素）
     private static let borderW: CGFloat = 2
@@ -98,12 +119,25 @@ final class BubbleView: NSView {
     }
 
     private func textWidth(_ text: String, _ font: NSFont) -> CGFloat {
-        textSize(text, font).width
+        let key = "\(font.fontName)|\(font.pointSize)|\(text)"
+        if let w = textWidthCache[key] { return w }
+        let w = textSize(text, font).width
+        if textWidthCache.count > 600 { textWidthCache.removeAll() }
+        textWidthCache[key] = w
+        return w
+    }
+
+    private func lineHeight(_ font: NSFont) -> CGFloat {
+        let key = "\(font.fontName)|\(font.pointSize)"
+        if let h = lineHeightCache[key] { return h }
+        let h = textSize("中", font).height
+        lineHeightCache[key] = h
+        return h
     }
 
     private func drawText(_ text: String, x: CGFloat, midY: CGFloat, font: NSFont, color: NSColor, lift: CGFloat = 0) {
         guard !text.isEmpty else { return }
-        let h = textSize(text, font).height
+        let h = lineHeight(font)
         (text as NSString).draw(
             at: NSPoint(x: x, y: midY - h / 2 + lift),
             withAttributes: [.font: font, .foregroundColor: color]
@@ -196,9 +230,9 @@ final class BubbleView: NSView {
         animTimer?.invalidate()
         animMood = mood
         animStart = nowSec()
-        let t = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+        let t = Timer(timeInterval: 1.0 / 24.0, repeats: true) { [weak self] _ in
             guard let self = self, self.visible else { return }
-            self.needsDisplay = true
+            self.foreground.needsDisplay = true
         }
         RunLoop.main.add(t, forMode: .common)
         animTimer = t
@@ -313,16 +347,15 @@ final class BubbleView: NSView {
         }
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard visible else { return }
-        let s = uiScale
+    /// 静态部分（阴影、轮廓、面板、描边、尾巴、分隔线、第二行）只画一次，缓存成位图，
+    /// 动效帧只重绘第一行和彩带，降低 Intel 机器上的气泡重绘开销。
+    private func drawStaticBackground(_ s: CGFloat) {
         let outline = BubbleView.outlineW * s
         let panelW = bounds.width - outline * 2 - BubbleView.shadowDX * s
         let tailH = BubbleView.tailH * s
         let panelH = panelHeight(s)
         let panelRect = NSRect(x: outline, y: tailH, width: panelW, height: panelH)
         let radius = BubbleView.cornerRadius * s
-        let accent = accentColor()
         let outerRect = panelRect.insetBy(dx: -outline, dy: -outline)
 
         // 右下 2px 纯黑硬阴影
@@ -347,35 +380,30 @@ final class BubbleView: NSView {
         let mouthY = baseY + BubbleView.borderW * s
         let innerW = BubbleView.tailInnerHalfW * s
         let mouth = NSBezierPath()
-        mouth.move(to: NSPoint(x: midX - innerW, y: mouthY))
-        mouth.line(to: NSPoint(x: midX + innerW, y: mouthY))
-        mouth.line(to: NSPoint(x: midX + innerW, y: baseY))
+        mouth.move(to: NSPoint(x: midX - innerW, y: baseY))
         mouth.line(to: NSPoint(x: midX, y: baseY - BubbleView.tailInnerH * s))
-        mouth.line(to: NSPoint(x: midX - innerW, y: baseY))
+        mouth.line(to: NSPoint(x: midX + innerW, y: baseY))
+        mouth.line(to: NSPoint(x: midX + innerW, y: mouthY))
+        mouth.line(to: NSPoint(x: midX - innerW, y: mouthY))
         mouth.close()
+
+        // 面板 + 尾巴内部合并成一条路径，按设定透明度一次填色，避免透明图层合成开销
+        let interior = NSBezierPath(roundedRect: panelRect, xRadius: radius, yRadius: radius)
+        interior.append(mouth)
+        interior.windingRule = .nonZero
 
         // 先抠出内部透明区域，避免阴影 / 黑轮廓从半透明底色后面透出来
         if let cg = NSGraphicsContext.current?.cgContext {
             cg.saveGState()
             cg.setBlendMode(.clear)
             NSColor.black.setFill()
-            NSBezierPath(roundedRect: panelRect, xRadius: radius, yRadius: radius).fill()
-            mouth.fill()
+            interior.fill()
             cg.restoreGState()
         }
 
-        // 面板底色 + 尾巴内部：整体按透明度合成，文字和描边保持不透明
         let opacity = max(0, min(1, bubbleOpacity))
-        if let cg = NSGraphicsContext.current?.cgContext {
-            cg.saveGState()
-            cg.setAlpha(opacity)
-            cg.beginTransparencyLayer(auxiliaryInfo: nil)
-            BubbleView.panelColor.setFill()
-            NSBezierPath(roundedRect: panelRect, xRadius: radius, yRadius: radius).fill()
-            mouth.fill()
-            cg.endTransparencyLayer()
-            cg.restoreGState()
-        }
+        BubbleView.panelColor.withAlphaComponent(opacity).setFill()
+        interior.fill()
 
         // 2px 米白描边（尾口处断开）
         let borderInset = BubbleView.borderW * s / 2
@@ -414,10 +442,63 @@ final class BubbleView: NSView {
         let contentW = contentRight - contentLeft
         let innerTop = panelRect.maxY - BubbleView.borderW * s
         let line1Top = innerTop - BubbleView.padTop * s
-        let line1MidY = line1Top - BubbleView.line1H * s / 2
         let dividerY = line1Top - BubbleView.line1H * s - BubbleView.dividerTop * s
         let line2Top = dividerY - (BubbleView.dividerH + BubbleView.dividerBottom) * s
         let line2MidY = line2Top - BubbleView.line2H * s / 2
+
+        // 虚线分隔线
+        let dash = NSBezierPath()
+        let divY = dividerY - BubbleView.dividerH * s / 2
+        dash.move(to: NSPoint(x: contentLeft, y: divY))
+        dash.line(to: NSPoint(x: contentRight, y: divY))
+        dash.lineWidth = BubbleView.dividerH * s
+        dash.setLineDash([3 * s, 3 * s], count: 2, phase: 0)
+        BubbleView.dividerColor.setStroke()
+        dash.stroke()
+
+        // 第二行：会话标题 · 时间（标题过长截断，时间固定保留）
+        let sFont = sessionFont(s)
+        let tFont = timeFont(s)
+        let sep = (sessionTitle.isEmpty || timeText.isEmpty) ? "" : " · "
+        let sepW = textWidth(sep, sFont)
+        let timeW = timeText.isEmpty ? 0 : textWidth(timeText, tFont)
+        let titleMaxW = max(0, contentW - sepW - timeW)
+        let titleShown = truncate(sessionTitle, font: sFont, maxWidth: titleMaxW)
+        var lx = contentLeft
+        if !titleShown.isEmpty {
+            drawText(titleShown, x: lx, midY: line2MidY, font: sFont, color: BubbleView.subColor)
+            lx += textWidth(titleShown, sFont)
+        }
+        if !sep.isEmpty {
+            drawText(sep, x: lx, midY: line2MidY, font: sFont, color: BubbleView.subColor)
+            lx += sepW
+        }
+        if !timeText.isEmpty {
+            drawText(timeText, x: lx, midY: line2MidY, font: tFont, color: BubbleView.timeColor)
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard visible else { return }
+        drawStaticBackground(uiScale)
+    }
+
+    fileprivate func drawForeground(_ dirtyRect: NSRect) {
+        guard visible else { return }
+        let s = uiScale
+        let accent = accentColor()
+        let outline = BubbleView.outlineW * s
+        let panelW = bounds.width - outline * 2 - BubbleView.shadowDX * s
+        let tailH = BubbleView.tailH * s
+        let panelH = panelHeight(s)
+        let panelRect = NSRect(x: outline, y: tailH, width: panelW, height: panelH)
+        let midX = panelRect.midX
+        let innerTop = panelRect.maxY - BubbleView.borderW * s
+        let contentLeft = panelRect.minX + (BubbleView.borderW + BubbleView.padLeft) * s
+        let contentRight = panelRect.maxX - (BubbleView.borderW + BubbleView.padRight) * s
+        let contentW = contentRight - contentLeft
+        let line1Top = innerTop - BubbleView.padTop * s
+        let line1MidY = line1Top - BubbleView.line1H * s / 2
 
         // ---------- 第一行：干活中 = 子任务；其他状态 = 状态图标 + 文字 ----------
         let line1Rect = NSRect(x: contentLeft, y: line1Top - BubbleView.line1H * s, width: contentW, height: BubbleView.line1H * s)
@@ -487,41 +568,20 @@ final class BubbleView: NSView {
 
         NSGraphicsContext.restoreGraphicsState()
 
-        // ---------- 虚线分隔线 ----------
-        let dash = NSBezierPath()
-        let divY = dividerY - BubbleView.dividerH * s / 2
-        dash.move(to: NSPoint(x: contentLeft, y: divY))
-        dash.line(to: NSPoint(x: contentRight, y: divY))
-        dash.lineWidth = BubbleView.dividerH * s
-        dash.setLineDash([3 * s, 3 * s], count: 2, phase: 0)
-        BubbleView.dividerColor.setStroke()
-        dash.stroke()
-
-        // ---------- 第二行：会话标题 · 时间（标题过长截断，时间固定保留） ----------
-        let sFont = sessionFont(s)
-        let tFont = timeFont(s)
-        let sep = (sessionTitle.isEmpty || timeText.isEmpty) ? "" : " · "
-        let sepW = textWidth(sep, sFont)
-        let timeW = timeText.isEmpty ? 0 : textWidth(timeText, tFont)
-        let titleMaxW = max(0, contentW - sepW - timeW)
-        let titleShown = truncate(sessionTitle, font: sFont, maxWidth: titleMaxW)
-        var lx = contentLeft
-        if !titleShown.isEmpty {
-            drawText(titleShown, x: lx, midY: line2MidY, font: sFont, color: BubbleView.subColor)
-            lx += textWidth(titleShown, sFont)
-        }
-        if !sep.isEmpty {
-            drawText(sep, x: lx, midY: line2MidY, font: sFont, color: BubbleView.subColor)
-            lx += sepW
-        }
-        if !timeText.isEmpty {
-            drawText(timeText, x: lx, midY: line2MidY, font: tFont, color: BubbleView.timeColor)
-        }
-
         // ---------- 搞定啦：彩带碎片 ----------
         if mood == .success {
             drawConfetti(midX: midX, originY: innerTop, s: s)
         }
+    }
+}
+
+private final class BubbleForegroundView: NSView {
+    weak var owner: BubbleView?
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        owner?.drawForeground(dirtyRect)
     }
 }
 
