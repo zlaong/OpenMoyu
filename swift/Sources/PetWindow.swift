@@ -32,10 +32,19 @@ final class BubbleView: NSView {
     private var textWidthCache: [String: CGFloat] = [:]
     private var lineHeightCache: [String: CGFloat] = [:]
     private let foreground = BubbleForegroundView()
+    private var fgKey: String = ""
+    private var lineContainer: CALayer?
+    private var waveLayers: [(layer: CALayer, index: Int)] = []
+    private var statusIconLayer: CALayer?
+    private var confettiLayers: [(layer: CALayer, base: CGPoint, off: (CGFloat, CGFloat), index: Int)] = []
+    private var glyphCache: [String: (CGImage, CGSize)] = [:]
+    private var iconCache: [String: (CGImage, CGSize)] = [:]
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         foreground.owner = self
+        foreground.wantsLayer = true
+        foreground.layer?.isGeometryFlipped = false
         foreground.frame = bounds
         foreground.autoresizingMask = [.width, .height]
         addSubview(foreground)
@@ -47,7 +56,10 @@ final class BubbleView: NSView {
         get { super.needsDisplay }
         set {
             super.needsDisplay = newValue
-            foreground.needsDisplay = newValue
+            if newValue {
+                if foreground.frame != bounds { foreground.frame = bounds }
+                rebuildForegroundLayersIfNeeded()
+            }
         }
     }
 
@@ -232,7 +244,7 @@ final class BubbleView: NSView {
         animStart = nowSec()
         let t = Timer(timeInterval: 1.0 / 24.0, repeats: true) { [weak self] _ in
             guard let self = self, self.visible else { return }
-            self.foreground.needsDisplay = true
+            self.updateLayerAnimations()
         }
         RunLoop.main.add(t, forMode: .common)
         animTimer = t
@@ -318,32 +330,6 @@ final class BubbleView: NSView {
                 )
                 NSBezierPath(rect: r).fill()
             }
-        }
-    }
-
-    /// 搞定啦：彩色像素碎片从气泡顶部向上迸出
-    private func drawConfetti(midX: CGFloat, originY: CGFloat, s: CGFloat) {
-        let elapsed = animElapsed
-        let verticalScale: CGFloat = 0.8   // 窗口上方留给彩带的空间有限，纵向幅度略压
-        let size = 4 * s
-        for (i, off) in BubbleView.confettiOffsets.enumerated() {
-            let local = elapsed - Double(i) * 0.08
-            if local < 0 { continue }
-            let t = local.truncatingRemainder(dividingBy: 1.6)
-            let p = min(7.0 / 8.0, floor(t / 1.6 * 8) / 8)
-            var alpha: CGFloat = 1
-            let fadeStart = 1.6 * 0.7
-            if t >= fadeStart {
-                let fp = (t - fadeStart) / (1.6 - fadeStart)
-                let fadeStep = floor(min(7.0, fp * 8)) / 8
-                alpha = CGFloat(1 - fadeStep)
-            }
-            guard alpha > 0.01 else { continue }
-            let dx = off.x * CGFloat(p) * s
-            let up = (-off.y) * CGFloat(p) * verticalScale * s
-            let rect = NSRect(x: midX + dx, y: originY - size + up, width: size, height: size)
-            BubbleView.confettiColors[i % BubbleView.confettiColors.count].withAlphaComponent(alpha).setFill()
-            NSBezierPath(rect: rect).fill()
         }
     }
 
@@ -481,96 +467,235 @@ final class BubbleView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard visible else { return }
         drawStaticBackground(uiScale)
+        rebuildForegroundLayersIfNeeded()
     }
 
-    fileprivate func drawForeground(_ dirtyRect: NSRect) {
-        guard visible else { return }
+    private func foregroundKey(_ s: CGFloat) -> String {
+        let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1
+        let itemsKey = items.map { "\($0.icon):\($0.label):\($0.stack):\($0.more)" }.joined(separator: ",")
+        return "\(bounds.width)x\(bounds.height)|\(s)|\(backing)|\(mood.rawValue)|\(mainText)|\(statusIcon ?? "")|\(itemsKey)"
+    }
+
+    private func clearForegroundLayers() {
+        foreground.layer?.sublayers?.forEach { $0.removeFromSuperlayer() }
+        lineContainer = nil
+        waveLayers.removeAll()
+        statusIconLayer = nil
+        confettiLayers.removeAll()
+    }
+
+    private func makeImageLayer(_ image: CGImage, size: CGSize, origin: CGPoint, in container: CALayer, backing: CGFloat) -> CALayer {
+        let layer = CALayer()
+        layer.bounds = CGRect(origin: .zero, size: size)
+        layer.position = CGPoint(x: origin.x + size.width / 2, y: origin.y + size.height / 2)
+        layer.contents = image
+        layer.contentsScale = backing
+        layer.contentsGravity = .resize
+        layer.isOpaque = false
+        container.addSublayer(layer)
+        return layer
+    }
+
+    private func glyphImage(_ text: String, font: NSFont, color: NSColor, backing: CGFloat) -> (CGImage, CGSize)? {
+        let key = "\(text)|\(font.fontName)|\(font.pointSize)|\(color.description)|\(backing)"
+        if let c = glyphCache[key] { return c }
+        let w = textWidth(text, font)
+        let h = lineHeight(font)
+        let pad: CGFloat = 1
+        let ptsW = ceil((w + pad * 2) * backing) / backing
+        let ptsH = ceil((h + pad * 2) * backing) / backing
+        let pxW = max(1, Int((ptsW * backing).rounded()))
+        let pxH = max(1, Int((ptsH * backing).rounded()))
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let cg = CGContext(data: nil, width: pxW, height: pxH, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        cg.scaleBy(x: backing, y: backing)
+        let ns = NSGraphicsContext(cgContext: cg, flipped: false)
+        let old = NSGraphicsContext.current
+        NSGraphicsContext.current = ns
+        (text as NSString).draw(at: NSPoint(x: pad, y: pad), withAttributes: [.font: font, .foregroundColor: color])
+        NSGraphicsContext.current = old
+        guard let img = cg.makeImage() else { return nil }
+        let res = (img, CGSize(width: ptsW, height: ptsH))
+        if glyphCache.count > 400 { glyphCache.removeAll() }
+        glyphCache[key] = res
+        return res
+    }
+
+    private func iconImage(_ name: String, size: CGFloat, color: NSColor, backing: CGFloat) -> (CGImage, CGSize)? {
+        let key = "\(name)|\(size)|\(color.description)|\(backing)"
+        if let c = iconCache[key] { return c }
+        let pts = ceil(size * backing) / backing
+        let px = max(1, Int((pts * backing).rounded()))
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let cg = CGContext(data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        cg.scaleBy(x: backing, y: backing)
+        let ns = NSGraphicsContext(cgContext: cg, flipped: false)
+        let old = NSGraphicsContext.current
+        NSGraphicsContext.current = ns
+        drawPixelIcon(name, in: NSRect(x: 0, y: 0, width: pts, height: pts), color: color)
+        NSGraphicsContext.current = old
+        guard let img = cg.makeImage() else { return nil }
+        let res = (img, CGSize(width: pts, height: pts))
+        if iconCache.count > 100 { iconCache.removeAll() }
+        iconCache[key] = res
+        return res
+    }
+
+    private func rebuildForegroundLayersIfNeeded() {
+        guard visible, bounds.width > 1, bounds.height > 1 else {
+            clearForegroundLayers()
+            fgKey = ""
+            return
+        }
         let s = uiScale
-        let accent = accentColor()
+        let key = foregroundKey(s)
+        if key == fgKey { return }
+        guard let root = foreground.layer else { return }
+        let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        clearForegroundLayers()
+        root.isGeometryFlipped = false
         let outline = BubbleView.outlineW * s
         let panelW = bounds.width - outline * 2 - BubbleView.shadowDX * s
-        let tailH = BubbleView.tailH * s
-        let panelH = panelHeight(s)
-        let panelRect = NSRect(x: outline, y: tailH, width: panelW, height: panelH)
-        let midX = panelRect.midX
+        let panelRect = NSRect(x: outline, y: BubbleView.tailH * s, width: panelW, height: panelHeight(s))
         let innerTop = panelRect.maxY - BubbleView.borderW * s
         let contentLeft = panelRect.minX + (BubbleView.borderW + BubbleView.padLeft) * s
         let contentRight = panelRect.maxX - (BubbleView.borderW + BubbleView.padRight) * s
         let contentW = contentRight - contentLeft
         let line1Top = innerTop - BubbleView.padTop * s
-        let line1MidY = line1Top - BubbleView.line1H * s / 2
+        let line1H = BubbleView.line1H * s
+        let line1Bottom = line1Top - line1H
+        let line1MidY = line1Top - line1H / 2
+        let clipPad = 4 * s
+        let containerY = line1Bottom - clipPad
+        let line = CALayer()
+        line.frame = CGRect(x: contentLeft, y: containerY, width: contentW, height: line1H + clipPad * 2)
+        line.masksToBounds = true
+        line.isGeometryFlipped = false
+        root.addSublayer(line)
+        lineContainer = line
 
-        // ---------- 第一行：干活中 = 子任务；其他状态 = 状态图标 + 文字 ----------
-        let line1Rect = NSRect(x: contentLeft, y: line1Top - BubbleView.line1H * s, width: contentW, height: BubbleView.line1H * s)
-        NSGraphicsContext.saveGraphicsState()
-        NSBezierPath(rect: line1Rect.insetBy(dx: 0, dy: -2 * s)).addClip()
+        let accent = accentColor()
+        let pad: CGFloat = 1
+
+        func addGlyph(_ text: String, font: NSFont, color: NSColor, x: CGFloat, liftIndex: Int?) -> CALayer? {
+            guard let (img, size) = glyphImage(text, font: font, color: color, backing: backing) else { return nil }
+            let h = lineHeight(font)
+            let origin = CGPoint(x: x - pad - contentLeft, y: line1MidY - h / 2 - pad - containerY)
+            let layer = makeImageLayer(img, size: size, origin: origin, in: line, backing: backing)
+            if let idx = liftIndex { waveLayers.append((layer, idx)) }
+            return layer
+        }
+
+        func addIcon(_ name: String, color: NSColor, x: CGFloat, liftIndex: Int?) -> CALayer? {
+            let size = BubbleView.iconSize * s
+            guard let (img, pts) = iconImage(name, size: size, color: color, backing: backing) else { return nil }
+            let origin = CGPoint(x: x - contentLeft, y: line1MidY - size / 2 - containerY)
+            let layer = makeImageLayer(img, size: pts, origin: origin, in: line, backing: backing)
+            if let idx = liftIndex { waveLayers.append((layer, idx)) }
+            return layer
+        }
 
         if !items.isEmpty {
             let font = chipFont(s)
             let mFont = moreFont(s)
             var x = contentLeft
-            var k = 0   // 波浪顺序：每个子任务的图标和每个字依次编号
+            var k = 0
             for (i, it) in items.enumerated() {
                 if i > 0 { x += BubbleView.chipGap * s }
                 if it.more > 0 {
                     let label = "+\(it.more)"
-                    drawText(label, x: x, midY: line1MidY, font: mFont, color: BubbleView.subColor)
+                    _ = addGlyph(label, font: mFont, color: BubbleView.subColor, x: x, liftIndex: nil)
                     x += textWidth(label, mFont)
                     continue
                 }
-                let iconLift = waveLift(index: k) * s
+                _ = addIcon(it.icon, color: accent, x: x, liftIndex: k)
                 k += 1
-                let iconRect = NSRect(
-                    x: x,
-                    y: line1MidY - BubbleView.iconSize * s / 2 + iconLift,
-                    width: BubbleView.iconSize * s,
-                    height: BubbleView.iconSize * s
-                )
-                drawPixelIcon(it.icon, in: iconRect, color: accent)
                 x += (BubbleView.iconSize + BubbleView.chipIconGap) * s
                 for ch in chipText(it) {
-                    let lift = waveLift(index: k) * s
-                    k += 1
                     let glyph = String(ch)
-                    drawText(glyph, x: x, midY: line1MidY, font: font, color: BubbleView.inkColor, lift: lift)
+                    _ = addGlyph(glyph, font: font, color: BubbleView.inkColor, x: x, liftIndex: k)
+                    k += 1
                     x += textWidth(glyph, font)
                 }
             }
         } else {
             var x = contentLeft
             if let iconName = statusIcon {
-                var dx: CGFloat = 0
-                var lift: CGFloat = 0
-                var alpha: CGFloat = 1
-                switch mood {
-                case .working:
-                    lift = statusBobLift() * s
-                case .thinking, .waiting:
-                    alpha = blinkOpacity()
-                case .error:
-                    dx = shakeDX() * s
-                case .success:
-                    lift = hopLift() * s
-                default:
-                    break
-                }
-                let iconRect = NSRect(
-                    x: x + dx,
-                    y: line1MidY - BubbleView.iconSize * s / 2 + lift,
-                    width: BubbleView.iconSize * s,
-                    height: BubbleView.iconSize * s
-                )
-                drawPixelIcon(iconName, in: iconRect, color: accent.withAlphaComponent(alpha))
+                statusIconLayer = addIcon(iconName, color: accent, x: x, liftIndex: nil)
                 x += (BubbleView.iconSize + BubbleView.statusIconGap) * s
             }
-            drawText(mainText, x: x, midY: line1MidY, font: statusFont(s), color: accent)
+            _ = addGlyph(mainText, font: statusFont(s), color: accent, x: x, liftIndex: nil)
         }
 
-        NSGraphicsContext.restoreGraphicsState()
-
-        // ---------- 搞定啦：彩带碎片 ----------
         if mood == .success {
-            drawConfetti(midX: midX, originY: innerTop, s: s)
+            let size = 4 * s
+            let base = CGPoint(x: panelRect.midX + size / 2, y: innerTop - size / 2)
+            let verticalScale: CGFloat = 0.8
+            for (i, off) in BubbleView.confettiOffsets.enumerated() {
+                let layer = CALayer()
+                layer.bounds = CGRect(x: 0, y: 0, width: size, height: size)
+                layer.position = base
+                layer.backgroundColor = BubbleView.confettiColors[i % BubbleView.confettiColors.count].cgColor
+                layer.opacity = 0
+                layer.isGeometryFlipped = false
+                root.addSublayer(layer)
+                confettiLayers.append((layer, base, (off.x * s, (-off.y) * verticalScale * s), i))
+            }
+        }
+
+        fgKey = key
+        updateLayerAnimations()
+    }
+
+    func updateLayerAnimations() {
+        guard visible else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let s = uiScale
+        let elapsed = animElapsed
+        let sign: CGFloat = (foreground.layer?.isGeometryFlipped ?? false) ? -1 : 1
+        for (layer, idx) in waveLayers {
+            let lift = waveLift(index: idx) * s * sign
+            layer.setAffineTransform(CGAffineTransform(translationX: 0, y: lift))
+        }
+        if let icon = statusIconLayer {
+            var dx: CGFloat = 0
+            var lift: CGFloat = 0
+            var alpha: Float = 1
+            switch mood {
+            case .working:
+                lift = statusBobLift() * s * sign
+            case .thinking, .waiting:
+                alpha = Float(blinkOpacity())
+            case .error:
+                dx = shakeDX() * s
+            case .success:
+                lift = hopLift() * s * sign
+            default:
+                break
+            }
+            icon.setAffineTransform(CGAffineTransform(translationX: dx, y: lift))
+            icon.opacity = alpha
+        }
+        for (layer, base, off, idx) in confettiLayers {
+            let local = elapsed - Double(idx) * 0.08
+            if local < 0 { layer.opacity = 0; continue }
+            let t = local.truncatingRemainder(dividingBy: 1.6)
+            let p = min(7.0 / 8.0, floor(t / 1.6 * 8) / 8)
+            var alpha: Float = 1
+            let fadeStart = 1.6 * 0.7
+            if t >= fadeStart {
+                let fp = (t - fadeStart) / (1.6 - fadeStart)
+                let fadeStep = floor(min(7.0, fp * 8)) / 8
+                alpha = Float(1 - fadeStep)
+            }
+            layer.position = CGPoint(x: base.x + off.0 * CGFloat(p), y: base.y + off.1 * CGFloat(p))
+            layer.opacity = alpha
         }
     }
 }
@@ -579,10 +704,6 @@ private final class BubbleForegroundView: NSView {
     weak var owner: BubbleView?
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    override func draw(_ dirtyRect: NSRect) {
-        owner?.drawForeground(dirtyRect)
-    }
 }
 
 final class PetView: NSView {
