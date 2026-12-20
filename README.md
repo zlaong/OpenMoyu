@@ -4,6 +4,9 @@
 
 <h1 align="center">OpenMoyu</h1>
 <p align="center">你的 AI 娘桌面摸鱼伴侣</p>
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
+</p>
 
 > ⚠️ **说明：本项目目前尚未开发完毕，仅用于自用娱乐，不是正式发布版本。功能、界面、接口和素材都可能随时调整。**
 
@@ -135,6 +138,8 @@ bash tools/package-swift.sh           # 产出 dist/OpenMoyu.app
 首次启动会自动从旧目录 `OpenCodePet/config.json` 迁移配置（如果新目录还没有配置）。
 
 ## 素材与许可
+
+本项目**代码**采用 [MIT License](LICENSE)。
 
 角色动画来自 aboutme-pets / crosspet（CC BY-NC-SA 4.0）与 fish-pet / dsh-pet，**仅限个人与非商业使用**，公开分享须保留署名并采用相同许可。详见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
 

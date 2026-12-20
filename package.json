@@ -2,6 +2,7 @@
   "name": "openmoyu",
   "productName": "OpenMoyu",
   "version": "0.2.0",
+  "license": "MIT",
   "private": true,
   "description": "OpenMoyu：你的 AI 娘桌面摸鱼伴侣，菜单栏状态 + 多角色桌面宠物",
   "main": "main.js",
