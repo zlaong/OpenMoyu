@@ -54,17 +54,19 @@ final class PetController: NSObject, ObservableObject {
     var localMouseMonitor: Any?
 
     // 网络 / 状态机
-    struct SessionMeta { var title: String = "未命名会话"; var model: String = ""; var agent: String = "" }
+    struct SessionMeta { var title: String = "未命名会话"; var model: String = ""; var agent: String = ""; var parentID: String = "" }
+    struct OpenTool { var id: String; var name: String }
+    struct WaitInfo { var kind: String; var label: String; var detail: String; var at: Double }
     final class Sig {
         var toolOpen: Int = 0
         var lastDelta: Double = 0
         var lastToolEnd: Double = 0
-        /// 当前正在执行的工具名（按开始顺序）
-        var openTools: [String] = []
+        /// 当前正在执行的工具（按开始顺序，带调用 ID）
+        var openTools: [OpenTool] = []
         /// 最近一次工具名，用于收尾窗口内保留图标
         var lastToolName: String? = nil
     }
-    struct ToolEvent { var name: String; var at: Double }
+    struct ToolEvent { var name: String; var at: Double; var id: String = "" }
 
     let T_TICK: Double = 0.25
     let T_STABLE: Double = 1.2
@@ -78,16 +80,21 @@ final class PetController: NSObject, ObservableObject {
     let T_SKIN_DEBOUNCE: Double = 1.2
 
     let toolNames: [String: String] = [
-        "shell": "跑命令", "bash": "跑命令", "read": "读文件", "edit": "改文件", "write": "写文件",
-        "apply_patch": "改文件", "grep": "搜代码", "glob": "找文件", "task": "派任务",
-        "todowrite": "记待办", "webfetch": "读网页", "list": "列目录", "execute": "执行",
-        "question": "等你回答", "skill": "用技能", "browser": "开浏览器",
+        "shell": "跑命令", "bash": "跑命令", "execute": "跑代码", "terminal": "跑命令", "command": "跑命令", "pty": "跑命令", "shell_command": "跑命令",
+        "read": "读文件", "read_file": "读文件", "view": "看文件", "cat": "读文件", "open": "打开文件",
+        "edit": "改文件", "write": "写文件", "apply_patch": "改文件", "patch": "改文件", "multiedit": "改文件", "replace": "改文件", "edit_file": "改文件", "write_file": "写文件",
+        "grep": "搜代码", "glob": "找文件", "list": "列目录", "ls": "列目录", "find": "查找",
+        "webfetch": "读网页", "websearch": "搜网页", "web_search": "搜网页", "search": "搜索", "browser": "开浏览器", "browse": "开浏览器", "fetch": "抓网页",
+        "task": "派任务", "subagent": "派任务", "todowrite": "记待办", "todo": "记待办", "todo_write": "记待办", "plan": "做计划", "skill": "用技能",
+        "question": "等你回答", "ask": "等你回答", "ask_user": "等你回答", "gear": "干活",
     ]
+    let externalToolLabel = "外部工具"
 
     var sessionsMeta: [String: SessionMeta] = [:]
     var running = Set<String>()
     /// 正在等用户确认/回答的会话（权限弹窗或表单提问）
     var awaitingSessions = Set<String>()
+    var awaitingInfo: [String: WaitInfo] = [:]
     var sigs: [String: Sig] = [:]
     var toolStats: [String: [ToolEvent]] = [:]
     var doneDedup: [String: Double] = [:]
@@ -119,8 +126,11 @@ final class PetController: NSObject, ObservableObject {
     var sseTask: Task<Void, Never>?
     var lastPublishKey: String = ""
     var lastPublishAt: Double = 0
-    var lastState: RuntimeState?
+    @Published var lastState: RuntimeState?
     var lastMenuKey: String = ""
+    var trayMenu: NSMenu?
+    var menuPanel: MenuPanelWindow?
+    var menuPanelHiddenAt: Double = 0
 
     // 播放器
     var clipGen = 0
@@ -254,6 +264,8 @@ final class PetController: NSObject, ObservableObject {
         offlineError = nil
         syncedOnce = false
         running.removeAll()
+        awaitingSessions.removeAll()
+        awaitingInfo.removeAll()
         sigs.removeAll()
         toolStats.removeAll()
         doneDedup.removeAll()
@@ -322,6 +334,7 @@ final class PetController: NSObject, ObservableObject {
         if connectErrors >= 2 && !sseConnected {
             running.removeAll()
             awaitingSessions.removeAll()
+            awaitingInfo.removeAll()
             sigs.removeAll()
             toolStats.removeAll()
             curTier = nil
@@ -331,6 +344,96 @@ final class PetController: NSObject, ObservableObject {
             syncedOnce = false
             publishState(force: true)
         }
+    }
+
+    func normTool(_ name: String?) -> String {
+        (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    func toolDisplayLabel(_ name: String?) -> String {
+        let k = normTool(name)
+        if let v = toolNames[k] { return v }
+        if k.isEmpty || k == "tool" { return "干活" }
+        return externalToolLabel
+    }
+
+    func shortText(_ value: Any?, _ max: Int = 36) -> String {
+        let raw: String
+        if let s = value as? String { raw = s }
+        else if let n = value as? NSNumber { raw = n.stringValue }
+        else { raw = "" }
+        let t = raw.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+        return t.count > max ? String(t.prefix(max)) + "…" : t
+    }
+
+    /// OpenCode 的 execute（代码模式）会通过 tools.xxx 调用 MCP/外部工具，按真正被调用的工具归类
+    func effectiveToolName(_ name: String?, _ input: Any?) -> String {
+        let original = name ?? ""
+        guard normTool(name) == "execute", let dict = input as? [String: Any], let code = dict["code"] as? String, !code.isEmpty else {
+            return original
+        }
+        guard let re = try? NSRegularExpression(pattern: "tools\\s*(?:\\[\\s*[\"']([^\"']+)[\"']\\s*\\]|\\.([A-Za-z_$][A-Za-z0-9_$]*))") else {
+            return original
+        }
+        let ns = code as NSString
+        guard let m = re.firstMatch(in: code, range: NSRange(location: 0, length: ns.length)) else { return original }
+        for group in [1, 2] {
+            let r = m.range(at: group)
+            if r.location != NSNotFound {
+                let k = normTool(ns.substring(with: r))
+                if !k.isEmpty { return k }
+            }
+        }
+        return original
+    }
+
+    let permissionActions: [String: String] = [
+        "shell": "跑命令", "bash": "跑命令", "execute": "执行", "edit": "改文件", "write": "写文件",
+        "apply_patch": "改文件", "read": "读文件", "webfetch": "读网页", "websearch": "搜网页",
+        "external_directory": "访问外部目录",
+    ]
+
+    func permissionWaitInfo(_ data: [String: Any], now: Double) -> WaitInfo {
+        let action = (data["action"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let actionLabel = permissionActions[action.lowercased()] ?? (action.isEmpty ? "确认操作" : action)
+        let resources = ((data["resources"] as? [Any]) ?? []).compactMap { $0 as? String }.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.prefix(2).map { shortText($0, 32) }
+        let message = shortText(data["message"], 40)
+        let detail = ([actionLabel] + resources.map { $0 } + (message.isEmpty ? [] : [message])).joined(separator: " · ")
+        return WaitInfo(kind: "permission", label: "等你确认：\(actionLabel)", detail: detail, at: now)
+    }
+
+    func formWaitInfo(_ form: [String: Any], now: Double) -> WaitInfo {
+        let rawTitle = (form["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = shortText(rawTitle.isEmpty ? "回答提问" : rawTitle, 12)
+        let fields = (form["fields"] as? [[String: Any]]) ?? []
+        let labels = fields.compactMap { $0["title"] as? String ?? $0["label"] as? String ?? $0["key"] as? String }.prefix(3)
+        let detailParts = [shortText(rawTitle, 60), labels.isEmpty ? "" : "需填写：\(labels.joined(separator: "、"))"].filter { !$0.isEmpty }
+        return WaitInfo(kind: "form", label: "等你回答：\(title)", detail: detailParts.joined(separator: " · "), at: now)
+    }
+
+    func setAwaiting(_ sid: String, _ info: WaitInfo) {
+        awaitingInfo.removeValue(forKey: sid)
+        awaitingSessions.insert(sid)
+        awaitingInfo[sid] = info
+    }
+
+    func clearAwaiting(_ sid: String) {
+        awaitingSessions.remove(sid)
+        awaitingInfo.removeValue(forKey: sid)
+    }
+
+    func latestWaitInfo() -> WaitInfo? {
+        var best: WaitInfo?
+        for sid in awaitingSessions {
+            guard let info = awaitingInfo[sid] else { continue }
+            if best == nil || info.at >= best!.at { best = info }
+        }
+        if let b = best { return b }
+        return awaitingSessions.isEmpty ? nil : WaitInfo(kind: "permission", label: "等你确认…", detail: "", at: 0)
+    }
+
+    func isChildSession(_ sid: String) -> Bool {
+        !(sessionsMeta[sid]?.parentID ?? "").isEmpty
     }
 
     func syncSessionsMeta() async {
@@ -344,6 +447,7 @@ final class PetController: NSObject, ObservableObject {
                 meta.title = (s["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "未命名会话"
                 meta.model = ((s["model"] as? [String: Any])?["id"] as? String) ?? ""
                 meta.agent = (s["agent"] as? String) ?? ""
+                meta.parentID = (s["parentID"] as? String) ?? ""
                 updated[id] = meta
             }
             sessionsMeta = updated
@@ -368,26 +472,32 @@ final class PetController: NSObject, ObservableObject {
             let toRemove = running.filter { !activeIds.contains($0) }
             for sid in toRemove {
                 running.remove(sid)
-                awaitingSessions.remove(sid)
+                clearAwaiting(sid)
                 onCompletion(sid: sid, ok: true, now: now)
             }
             // 轮询兜底：权限请求 / 表单提问挂起时，说明会话在等用户确认
-            var waiting = Set<String>()
+            var waiting: [String: WaitInfo] = [:]
             if let pobj = try? await ocGet("/api/permission/request", timeout: 2.0) {
                 let proot = pobj as? [String: Any]
                 let plist = proot?["data"] as? [[String: Any]] ?? []
                 for item in plist {
-                    if let sid = item["sessionID"] as? String { waiting.insert(sid) }
+                    if let sid = item["sessionID"] as? String {
+                        waiting[sid] = permissionWaitInfo(item, now: now)
+                    }
                 }
             }
             for sid in activeIds {
                 if let fobj = try? await ocGet("/api/session/\(sid)/form", timeout: 2.0) {
                     let froot = fobj as? [String: Any]
                     let flist = froot?["data"] as? [[String: Any]] ?? []
-                    if !flist.isEmpty { waiting.insert(sid) }
+                    for form in flist {
+                        let fsid = (form["sessionID"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? sid
+                        waiting[fsid] = formWaitInfo(form, now: now)
+                    }
                 }
             }
-            awaitingSessions = waiting
+            awaitingSessions = Set(waiting.keys)
+            awaitingInfo = waiting
             lastSyncOk = now
             syncedOnce = true
             if force { publishState(force: true) }
@@ -398,7 +508,7 @@ final class PetController: NSObject, ObservableObject {
 
     let workTypes: Set<String> = [
         "session.reasoning.delta", "session.text.delta", "session.reasoning.started", "session.step.started",
-        "session.tool.input.started", "session.tool.success", "session.tool.failed",
+        "session.tool.input.started", "session.tool.called", "session.tool.success", "session.tool.failed",
         "session.execution.started", "session.execution.succeeded", "session.execution.failed",
         "session.execution.interrupted",
     ]
@@ -454,9 +564,22 @@ final class PetController: NSObject, ObservableObject {
         let d = obj["data"] as? [String: Any] ?? [:]
         let now = nowSec()
         // 需要用户确认/回答的事件：单独处理，不走普通工作事件
-        if type == "permission.asked" || type == "form.created" {
+        if type == "permission.asked" {
             if let sid = d["sessionID"] as? String {
-                awaitingSessions.insert(sid)
+                setAwaiting(sid, permissionWaitInfo(d, now: now))
+                running.insert(sid)
+                _ = ensureSig(sid)
+                lastAnyActivity = now
+                updateLastActive(sid)
+                publishState(force: true)
+            }
+            return
+        }
+        if type == "form.created" {
+            let form = d["form"] as? [String: Any] ?? [:]
+            let sid = (form["sessionID"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (d["sessionID"] as? String)
+            if let sid = sid {
+                setAwaiting(sid, formWaitInfo(form, now: now))
                 running.insert(sid)
                 _ = ensureSig(sid)
                 lastAnyActivity = now
@@ -467,7 +590,7 @@ final class PetController: NSObject, ObservableObject {
         }
         if type == "permission.replied" || type == "form.replied" || type == "form.cancelled" {
             if let sid = d["sessionID"] as? String {
-                awaitingSessions.remove(sid)
+                clearAwaiting(sid)
                 publishState(force: true)
             }
             return
@@ -485,17 +608,18 @@ final class PetController: NSObject, ObservableObject {
             let ok = type == "session.execution.succeeded"
             let wasActive = running.contains(sid) || sigs[sid] != nil
             running.remove(sid)
-            awaitingSessions.remove(sid)
+            clearAwaiting(sid)
             if wasActive {
-                updateLastActive(sid)
+                if !isChildSession(sid) { updateLastActive(sid) }
                 onCompletion(sid: sid, ok: ok, now: now)
             }
             return
         }
         if type == "session.execution.interrupted" {
             running.remove(sid)
-            awaitingSessions.remove(sid)
+            clearAwaiting(sid)
             sigs.removeValue(forKey: sid)
+            toolStats.removeValue(forKey: sid)
             return
         }
         running.insert(sid)
@@ -506,21 +630,37 @@ final class PetController: NSObject, ObservableObject {
         case "session.reasoning.started", "session.step.started", "session.reasoning.delta", "session.text.delta":
             s.lastDelta = now
         case "session.tool.input.started":
-            s.toolOpen += 1
             let name = (d["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "tool"
-            s.openTools.append(name)
+            let id = (d["id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "anon-\(now)-\(s.openTools.count)"
+            s.openTools.append(OpenTool(id: id, name: name))
+            s.toolOpen = s.openTools.count
             s.lastToolName = name
             var list = toolStats[sid] ?? []
-            list.append(ToolEvent(name: name, at: now))
+            list.append(ToolEvent(name: name, at: now, id: id))
             toolStats[sid] = Array(list.suffix(30))
-        case "session.tool.success", "session.tool.failed":
-            s.toolOpen = max(0, s.toolOpen - 1)
-            let doneName = d["name"] as? String
-            if let n = doneName, let idx = s.openTools.lastIndex(of: n) {
-                s.openTools.remove(at: idx)
-            } else if !s.openTools.isEmpty {
-                s.openTools.removeLast()
+        case "session.tool.called":
+            let id = d["id"] as? String ?? ""
+            if let idx = s.openTools.firstIndex(where: { $0.id == id }) {
+                let target = effectiveToolName(s.openTools[idx].name, d["input"])
+                if target != s.openTools[idx].name {
+                    s.openTools[idx].name = target
+                    if idx == s.openTools.count - 1 { s.lastToolName = target }
+                    if var list = toolStats[sid], let li = list.lastIndex(where: { $0.id == id }) {
+                        list[li].name = target
+                        toolStats[sid] = list
+                    }
+                }
             }
+        case "session.tool.success", "session.tool.failed":
+            let id = d["id"] as? String ?? ""
+            var removed: OpenTool?
+            if let idx = s.openTools.firstIndex(where: { $0.id == id }) {
+                removed = s.openTools.remove(at: idx)
+            } else if !s.openTools.isEmpty {
+                removed = s.openTools.removeLast()
+            }
+            if let r = removed { s.lastToolName = r.name }
+            s.toolOpen = s.openTools.count
             s.lastToolEnd = now
         default:
             break
@@ -529,6 +669,7 @@ final class PetController: NSObject, ObservableObject {
     }
 
     func updateLastActive(_ sid: String) {
+        if isChildSession(sid) { return }
         if lastActiveSid != sid {
             lastActiveSid = sid
         }
@@ -557,8 +698,9 @@ final class PetController: NSObject, ObservableObject {
             guard let sig = sigs[s.sid] else { continue }
             let working = sig.toolOpen > 0 || (sig.lastToolEnd > 0 && now - sig.lastToolEnd < T_HOLD_WORKING)
             if !working { continue }
-            guard let key = sig.openTools.last ?? sig.lastToolName else { continue }
-            let cnt = sig.openTools.isEmpty ? 1 : sig.openTools.filter { $0 == key }.count
+            let open = sig.openTools.last
+            guard let key = open?.name ?? sig.lastToolName else { continue }
+            let cnt = open == nil ? 1 : sig.openTools.filter { $0.name == key }.count
             out.append(ActiveTaskInfo(toolKey: key, toolCount: max(1, cnt), title: s.title.isEmpty ? "未命名会话" : s.title))
         }
         return out
@@ -597,14 +739,17 @@ final class PetController: NSObject, ObservableObject {
         }
         return order.prefix(3).map { name in
             let c = counts[name] ?? 1
-            let label = toolNames[name] ?? name
+            let label = toolDisplayLabel(name)
             return c > 1 ? "\(label)×\(c)" : label
         }.joined(separator: "、")
     }
 
     // MARK: - 状态机
     func activeSessionList() -> [(sid: String, title: String, model: String, agent: String, at: Double)] {
-        running.map { sid -> (String, String, String, String, Double) in
+        // 子代理会话挂在父会话下，不算作独立对话
+        let top = running.filter { !isChildSession($0) }
+        let ids = top.isEmpty ? Array(running) : Array(top)
+        return ids.map { sid -> (String, String, String, String, Double) in
             let m = metaFor(sid)
             let s = sigs[sid]
             return (sid, m.title, m.model, m.agent, max(s?.lastDelta ?? 0, s?.lastToolEnd ?? 0))
@@ -699,7 +844,7 @@ final class PetController: NSObject, ObservableObject {
         if now - (doneDedup[sid] ?? -1e9) < T_DEDUP { return }
         doneDedup[sid] = now
         let meta = metaFor(sid)
-        if sid == lastActiveSid || running.isEmpty {
+        if !isChildSession(sid) && (sid == lastActiveSid || running.isEmpty) {
             lastActiveTitle = meta.title
             lastActiveModel = meta.model
         }
@@ -721,9 +866,13 @@ final class PetController: NSObject, ObservableObject {
         else if let c = curTier { mood = c }
         else if syncedOnce { mood = .idle }
 
+        let busyMoods: Set<Mood> = [.working, .thinking, .result, .waiting]
         if mood != currentMood {
+            let wasBusy = busyMoods.contains(currentMood)
+            let isBusy = busyMoods.contains(mood)
             currentMood = mood
-            moodSince = now
+            // 同一次连续运行里切换阶段（干活↔思考↔整理↔等待）不重置计时，真正进入新一轮才重新开始
+            if isBusy && !wasBusy { moodSince = now }
         }
         let actives = activeSessionList()
         let activeModels = activeModelsFor(actives)
@@ -733,11 +882,14 @@ final class PetController: NSObject, ObservableObject {
         let tool = mood == .working ? toolLine() : nil
         let toolKey = mood == .working ? latestToolName() : nil
         let tasks = mood == .working ? activeTasks(actives) : []
+        let wait = mood == .waiting ? latestWaitInfo() : nil
+        let sessions = actives.prefix(4).map { SessionInfoItem(title: $0.title, model: $0.model, agent: $0.agent) }
         return RuntimeState(
             mood: mood, count: actives.count, title: title, model: model, tool: tool, toolKey: toolKey, tasks: tasks,
             activeModels: activeModels, skinId: effectiveSkinId, skinMode: config.skinMode,
             scale: config.scale, bubbleOpacity: config.bubbleOpacity,
-            since: moodSince, error: offline ? (offlineError ?? "连接失败") : nil, now: now
+            since: moodSince, error: offline ? (offlineError ?? "连接失败") : nil, now: now,
+            waitLabel: wait?.label ?? "", waitDetail: wait?.detail ?? "", sessions: Array(sessions)
         )
     }
 
@@ -1090,6 +1242,7 @@ final class PetController: NSObject, ObservableObject {
         saveConfig()
         petWindow?.level = enabled ? .floating : .normal
         refreshTray(state: lastState)
+        updateSettingsSnapshot()
     }
 
     func resetPosition() {
@@ -1110,6 +1263,7 @@ final class PetController: NSObject, ObservableObject {
             // 忽略失败
         }
         refreshTray(state: lastState)
+        updateSettingsSnapshot()
     }
 
     func updateSettingsSnapshot(state st: RuntimeState? = nil) {
@@ -1126,6 +1280,9 @@ final class PetController: NSObject, ObservableObject {
         snap.effectiveSkinId = effectiveSkinId
         snap.scale = config.scale
         snap.bubbleOpacity = config.bubbleOpacity
+        snap.petVisible = config.petVisible
+        snap.alwaysOnTop = config.alwaysOnTop
+        snap.loginAtStartup = isLoginAtStartup()
         snap.skins = skinOrder.compactMap { id in
             guard let def = skinTable[id] else { return nil }
             return SkinOption(id: id, label: def.label, modelLabel: def.modelLabel)
@@ -1244,8 +1401,81 @@ final class PetController: NSObject, ObservableObject {
     func createStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.imagePosition = .imageLeading
+        item.button?.target = self
+        item.button?.action = #selector(statusItemClicked(_:))
+        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         statusItem = item
         refreshTray(state: lastState)
+    }
+
+    @objc func statusItemClicked(_ sender: Any?) {
+        if let event = NSApp.currentEvent, event.type == .rightMouseUp {
+            hideMenuPanel()
+            if let menu = trayMenu {
+                statusItem?.menu = menu
+                statusItem?.button?.performClick(nil)
+                statusItem?.menu = nil
+            }
+            return
+        }
+        toggleMenuPanel()
+    }
+
+    func toggleMenuPanel() {
+        if let p = menuPanel, p.isVisible {
+            hideMenuPanel()
+            return
+        }
+        // 点菜单栏图标时面板先因失焦收起，同一次点击不要再弹出来
+        if nowSec() - menuPanelHiddenAt < 0.22 { return }
+        showMenuPanel()
+    }
+
+    func showMenuPanel() {
+        let panel = ensureMenuPanel()
+        positionMenuPanel(panel)
+        // 状态栏应用点图标时不会自动激活 App，必须先激活，否则面板拿不到焦点、点一下就失焦收起
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+        panel.orderFrontRegardless()
+    }
+
+    func hideMenuPanel() {
+        guard let p = menuPanel, p.isVisible else { return }
+        menuPanelHiddenAt = nowSec()
+        p.orderOut(nil)
+    }
+
+    func ensureMenuPanel() -> MenuPanelWindow {
+        if let p = menuPanel { return p }
+        let panel = MenuPanelWindow(contentRect: NSRect(x: 0, y: 0, width: 392, height: 580), styleMask: [.borderless], backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.isReleasedWhenClosed = false
+        panel.level = .popUpMenu
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        panel.hidesOnDeactivate = true
+        panel.becomesKeyOnlyIfNeeded = false
+        panel.onResign = { [weak self] in self?.hideMenuPanel() }
+        let hosting = NSHostingView(rootView: MenuPanelView(app: self))
+        hosting.frame = NSRect(x: 0, y: 0, width: 392, height: 580)
+        panel.contentView = hosting
+        menuPanel = panel
+        return panel
+    }
+
+    func positionMenuPanel(_ panel: NSPanel) {
+        guard let btn = statusItem?.button, let btnWin = btn.window else { return }
+        let btnScreen = btnWin.convertToScreen(btn.convert(btn.bounds, to: nil))
+        let screen = NSScreen.screens.first(where: { $0.frame.intersects(btnScreen) }) ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let size = panel.frame.size
+        var x = btnScreen.midX - size.width / 2
+        var y = btnScreen.minY - size.height - 4
+        x = max(visible.minX + 6, min(x, visible.maxX - size.width - 6))
+        y = max(visible.minY + 6, y)
+        panel.setFrameOrigin(NSPoint(x: x, y: y))
     }
 
     /// 干活中、等你确认需要动画；其余状态静止
@@ -1343,7 +1573,7 @@ final class PetController: NSObject, ObservableObject {
         let quit = NSMenuItem(title: "退出 OpenMoyu", action: #selector(quitAction), keyEquivalent: "")
         quit.target = self
         menu.addItem(quit)
-        item.menu = menu
+        trayMenu = menu
     }
 
     func shortTitle(_ s: String, _ max: Int) -> String {
@@ -1356,6 +1586,7 @@ final class PetController: NSObject, ObservableObject {
     @objc func toggleAlwaysOnTopAction() { setAlwaysOnTop(!config.alwaysOnTop) }
     @objc func resetPositionAction() { resetPosition() }
     @objc func openTokenHubAction() {
+        hideMenuPanel()
         if let url = URL(string: config.tokenHubUrl), !config.tokenHubUrl.isEmpty { NSWorkspace.shared.open(url) }
     }
     @objc func toggleLoginAction() { setLoginAtStartup(!isLoginAtStartup()) }
@@ -1370,11 +1601,13 @@ final class PetController: NSObject, ObservableObject {
     }
 
     func openOpenCode() {
+        hideMenuPanel()
         let url = URL(fileURLWithPath: "/Applications/OpenCode.app")
         NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { _, _ in }
     }
 
     func openSettingsWindow() {
+        hideMenuPanel()
         if let w = settingsWindow {
             w.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)

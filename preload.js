@@ -13,6 +13,16 @@ contextBridge.exposeInMainWorld('petAPI', {
   dragEnd: () => ipcRenderer.send('pet:drag-end'),
 })
 
+contextBridge.exposeInMainWorld('menubarAPI', {
+  getState: () => ipcRenderer.invoke('menubar:get-state'),
+  action: (name) => ipcRenderer.send('menubar:action', name),
+  onState: (callback) => {
+    const listener = (_event, state) => callback(state)
+    ipcRenderer.on('menubar:state', listener)
+    return () => ipcRenderer.removeListener('menubar:state', listener)
+  },
+})
+
 contextBridge.exposeInMainWorld('settingsAPI', {
   get: () => ipcRenderer.invoke('settings:get'),
   update: (patch) => ipcRenderer.invoke('settings:update', patch),

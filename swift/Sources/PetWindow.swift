@@ -310,6 +310,9 @@ final class BubbleView: NSView {
         "gear":     ["...##...", ".#.##.#.", "..####..", "##.##.##", "##.##.##", "..####..", ".#.##.#.", "...##..."],
         "bulb":     ["..####..", ".######.", "########", "########", ".######.", "..####..", "..####..", "...##..."],
         "wrench":   ["............", "......###...", ".....###....", ".....##...#.", ".....###.##.", ".....######.", "....######..", "...###......", "..###.......", ".###........", "###.........", "##.........."],
+        "flag":     ["..#.....", "..#.###.", "..#.#.#.", "..#.###.", "..#.....", "..#.....", "..#.....", "..#....."],
+        "globe":    ["..####..", ".#....#.", "#.##.#.#", "#.#..#.#", "#.#..#.#", "#.##.#.#", ".#....#.", "..####.."],
+        "star":     ["...##...", "...##...", "########", ".######.", "..####..", ".##..##.", ".#....#.", "........"],
     ]
 
     private func drawPixelIcon(_ name: String, in rect: NSRect, color: NSColor) {
@@ -830,17 +833,21 @@ final class PetView: NSView {
             // 悬停提示：气泡里放不下的每个任务明细在这里逐条列出
             var tipParts: [String] = [statusText + (timeText.isEmpty ? "" : " · " + timeText)]
             if !sessionText.isEmpty { tipParts.append(sessionText) }
+            if st.mood == .waiting && !st.waitDetail.isEmpty {
+                tipParts.append(st.waitDetail)
+            }
             if st.mood == .working && !newItems.isEmpty {
                 let chips = newItems.map { it -> String in
                     if it.more > 0 { return "+\(it.more)" }
                     return it.stack > 1 ? "\(it.label)×\(it.stack)" : it.label
                 }
                 tipParts.append(chips.joined(separator: "、"))
-                if st.tasks.count > 1 {
+                if !st.tasks.isEmpty {
                     let lines = st.tasks.prefix(5).map { task -> String in
                         let c = task.toolCount > 1 ? "×\(task.toolCount)" : ""
                         let title = task.title.count > 24 ? String(task.title.prefix(24)) + "…" : task.title
-                        return "· \(toolLabel(task.toolKey))\(c) · \(title)"
+                        let titlePart = title.isEmpty ? "" : " · " + title
+                        return "· \(toolLabel(task.toolKey))\(c)\(titlePart)"
                     }
                     tipParts.append(lines.joined(separator: "\n"))
                     if st.tasks.count > 5 { tipParts.append("… 另有 \(st.tasks.count - 5) 个任务") }
@@ -884,29 +891,45 @@ final class PetView: NSView {
         }
     }
 
-    /// 把工具原始名映射到 8x8 像素图标
-    private func pixelIconKey(_ toolKey: String?) -> String {
+    /// 把工具原始名归到动作类别（图标 + 文字）
+    private func toolCategory(_ toolKey: String?) -> (key: String, icon: String, label: String) {
         switch (toolKey ?? "").lowercased() {
-        case "shell", "bash", "execute", "terminal", "command", "pty", "shell_command":
-            return "terminal"
-        case "read", "read_file", "view", "cat", "open", "task", "todowrite", "todo", "plan", "skill":
-            return "doc"
+        case "shell", "bash", "terminal", "command", "pty", "shell_command":
+            return ("terminal", "terminal", "跑命令")
+        case "execute":
+            return ("code", "terminal", "跑代码")
         case "edit", "write", "apply_patch", "patch", "multiedit", "replace", "edit_file", "write_file":
-            return "pencil"
-        case "grep", "glob", "list", "ls", "webfetch", "websearch", "web_search", "search", "find", "browser", "browse", "fetch":
-            return "search"
+            return ("pencil", "pencil", "改文件")
+        case "grep", "glob", "list", "ls", "find":
+            return ("search", "search", "搜代码")
+        case "webfetch", "websearch", "web_search", "fetch", "search":
+            return ("web", "globe", "查资料")
+        case "browser", "browse":
+            return ("browser", "globe", "开浏览器")
+        case "read", "read_file", "view", "cat", "open":
+            return ("doc", "doc", "读文件")
+        case "task", "subagent":
+            return ("task", "flag", "派任务")
+        case "skill":
+            return ("skill", "star", "用技能")
+        case "todowrite", "todo", "todo_write", "plan":
+            return ("todo", "doc", "记待办")
         case "question", "ask", "ask_user":
-            return "bang"
+            return ("bang", "bang", "问问题")
         default:
-            return "gear"
+            let raw = (toolKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if raw.isEmpty || raw.lowercased() == "tool" {
+                return ("gear", "gear", "干活")
+            }
+            return ("external", "gear", "外部工具")
         }
     }
 
     private func toolLabel(_ toolKey: String) -> String {
         let map: [String: String] = [
-            "shell": "跑命令", "bash": "跑命令", "execute": "执行", "command": "跑命令", "pty": "跑命令",
+            "shell": "跑命令", "bash": "跑命令", "execute": "跑代码", "command": "跑命令", "pty": "跑命令", "terminal": "跑命令", "shell_command": "跑命令",
             "read": "读文件", "read_file": "读文件", "view": "看文件", "cat": "读文件", "open": "打开文件",
-            "task": "派任务", "todowrite": "记待办", "todo": "记待办", "plan": "做计划", "skill": "用技能",
+            "task": "派任务", "subagent": "派任务", "todowrite": "记待办", "todo": "记待办", "todo_write": "记待办", "plan": "做计划", "skill": "用技能",
             "edit": "改文件", "write": "写文件", "apply_patch": "改文件", "patch": "改文件",
             "multiedit": "改文件", "replace": "改文件", "edit_file": "改文件", "write_file": "写文件",
             "grep": "搜代码", "glob": "找文件", "list": "列目录", "ls": "列目录",
@@ -914,32 +937,28 @@ final class PetView: NSView {
             "find": "查找", "browser": "开浏览器", "browse": "开浏览器", "fetch": "抓网页",
             "question": "等你回答", "ask": "等你回答", "ask_user": "等你回答", "gear": "干活",
         ]
-        return map[toolKey.lowercased()] ?? toolKey
-    }
-
-    private func bubbleActionLabel(_ icon: String) -> String {
-        switch icon {
-        case "terminal": return "跑命令"
-        case "pencil": return "改文件"
-        case "search": return "搜代码"
-        case "doc": return "读文件"
-        case "bang": return "问问题"
-        default: return "干活"
-        }
+        let k = toolKey.lowercased()
+        if let label = map[k] { return label }
+        if k.isEmpty || k == "tool" { return "干活" }
+        return "外部工具"
     }
 
     /// 第三行任务：只出现在干活中，按动作合并，图标 + 文字 + 数量
     private func bubbleItems(_ st: RuntimeState) -> [BubbleView.BuffItem] {
         guard st.mood == .working else { return [] }
         var counts: [String: Int] = [:]
+        var cats: [String: (key: String, icon: String, label: String)] = [:]
         for task in st.tasks {
-            counts[pixelIconKey(task.toolKey), default: 0] += 1
+            let cat = toolCategory(task.toolKey)
+            cats[cat.key] = cat
+            counts[cat.key, default: 0] += 1
         }
-        let priority = ["terminal", "pencil", "search", "doc", "bang", "gear"]
+        let priority = ["terminal", "code", "pencil", "task", "browser", "web", "search", "doc", "skill", "todo", "bang", "external", "gear"]
         let order = priority.filter { counts[$0] != nil }
         if order.isEmpty { return [] }
-        var arr = order.prefix(3).map {
-            BubbleView.BuffItem(icon: $0, label: bubbleActionLabel($0), stack: counts[$0] ?? 1, more: 0)
+        var arr = order.prefix(3).map { key -> BubbleView.BuffItem in
+            let cat = cats[key] ?? toolCategory(key)
+            return BubbleView.BuffItem(icon: cat.icon, label: cat.label, stack: counts[key] ?? 1, more: 0)
         }
         if order.count > 3 {
             arr.append(BubbleView.BuffItem(icon: "", label: "", stack: 0, more: order.count - 3))
@@ -964,7 +983,7 @@ final class PetView: NSView {
         case .working: return "干活中"
         case .thinking: return "思考中…"
         case .result: return "整理中…"
-        case .waiting: return "等你确认…"
+        case .waiting: return st.waitLabel.isEmpty ? "等你确认…" : st.waitLabel
         case .success: return "搞定啦！"
         case .error: return "呜…出错了"
         case .idle: return "在一边打盹"
@@ -1064,6 +1083,12 @@ final class PetView: NSView {
         newLayer.backgroundColor = NSColor.clear.cgColor
         newLayer.videoGravity = .resizeAspect
         newLayer.isOpaque = false
+        // 角色动画是 SDR（BT.709）透明视频，强制走 SDR 渲染，避免 HDR/EDR 显示器上被当成 HDR 拉伸导致偏暗和边缘白边
+        if #available(macOS 26.0, *) {
+            newLayer.preferredDynamicRange = .standard
+        } else {
+            newLayer.wantsExtendedDynamicRangeContent = false
+        }
         newLayer.opacity = 0
         stageView.layer?.addSublayer(newLayer)
         pendingLayer = newLayer

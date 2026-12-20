@@ -640,6 +640,9 @@
     bulb:     ['..####..', '.######.', '########', '########', '.######.', '..####..', '..####..', '...##...'],
     gear:     ['...##...', '.#.##.#.', '..####..', '##.##.##', '##.##.##', '..####..', '.#.##.#.', '...##...'],
     wrench:   ['............', '......###...', '.....###....', '.....##...#.', '.....###.##.', '.....######.', '....######..', '...###......', '..###.......', '.###........', '###.........', '##..........'],
+    flag:     ['..#.....', '..#.###.', '..#.#.#.', '..#.###.', '..#.....', '..#.....', '..#.....', '..#.....'],
+    globe:    ['..####..', '.#....#.', '#.##.#.#', '#.#..#.#', '#.#..#.#', '#.##.#.#', '.#....#.', '..####..'],
+    star:     ['...##...', '...##...', '########', '.######.', '..####..', '.##..##.', '.#....#.', '........'],
   }
   function pixSvg(name) {
     const rows = PIX[name] || PIX.gear
@@ -651,20 +654,31 @@
     }
     return `<svg viewBox="0 0 ${rows[0].length} ${rows.length}" shape-rendering="crispEdges" fill="currentColor">${rects}</svg>`
   }
-  const TOOL_ICON = {
-    shell: 'terminal', bash: 'terminal', execute: 'terminal', terminal: 'terminal', command: 'terminal', pty: 'terminal', shell_command: 'terminal',
-    read: 'doc', read_file: 'doc', view: 'doc', cat: 'doc', open: 'doc', task: 'doc', todowrite: 'doc', todo: 'doc', plan: 'doc', skill: 'doc',
-    edit: 'pencil', write: 'pencil', apply_patch: 'pencil', patch: 'pencil', multiedit: 'pencil', replace: 'pencil', edit_file: 'pencil', write_file: 'pencil',
-    grep: 'search', glob: 'search', list: 'search', ls: 'search', webfetch: 'search', websearch: 'search', web_search: 'search', search: 'search', find: 'search', browser: 'search', browse: 'search', fetch: 'search',
-    question: 'bang', ask: 'bang', ask_user: 'bang',
+  const TOOL_GROUPS = [
+    { key: 'terminal', icon: 'terminal', label: '跑命令', names: ['shell', 'bash', 'terminal', 'command', 'pty', 'shell_command'] },
+    { key: 'code', icon: 'terminal', label: '跑代码', names: ['execute'] },
+    { key: 'pencil', icon: 'pencil', label: '改文件', names: ['edit', 'write', 'apply_patch', 'patch', 'multiedit', 'replace', 'edit_file', 'write_file'] },
+    { key: 'search', icon: 'search', label: '搜代码', names: ['grep', 'glob', 'list', 'ls', 'find'] },
+    { key: 'web', icon: 'globe', label: '查资料', names: ['webfetch', 'websearch', 'web_search', 'fetch', 'search'] },
+    { key: 'browser', icon: 'globe', label: '开浏览器', names: ['browser', 'browse'] },
+    { key: 'doc', icon: 'doc', label: '读文件', names: ['read', 'read_file', 'view', 'cat', 'open'] },
+    { key: 'task', icon: 'flag', label: '派任务', names: ['task', 'subagent'] },
+    { key: 'skill', icon: 'star', label: '用技能', names: ['skill'] },
+    { key: 'todo', icon: 'doc', label: '记待办', names: ['todowrite', 'todo', 'todo_write', 'plan'] },
+    { key: 'bang', icon: 'bang', label: '问问题', names: ['question', 'ask', 'ask_user'] },
+  ]
+  const TOOL_GROUP_ORDER = ['terminal', 'code', 'pencil', 'task', 'browser', 'web', 'search', 'doc', 'skill', 'todo', 'bang', 'external', 'gear']
+  const TOOL_GROUP_MAP = {}
+  for (const g of TOOL_GROUPS) for (const n of g.names) TOOL_GROUP_MAP[n] = g
+  function toolCategory(name) {
+    const k = String(name || '').trim().toLowerCase()
+    if (TOOL_GROUP_MAP[k]) return TOOL_GROUP_MAP[k]
+    if (!k || k === 'tool') return { key: 'gear', icon: 'gear', label: '干活' }
+    return { key: 'external', icon: 'gear', label: '外部工具' }
   }
-  const TOOL_LABEL = {
-    shell: '跑命令', bash: '跑命令', execute: '执行', command: '跑命令', pty: '跑命令',
-    read: '读文件', read_file: '读文件', view: '看文件', cat: '读文件', open: '打开文件', task: '派任务',
-    todowrite: '记待办', todo: '记待办', plan: '做计划', skill: '用技能',
-    edit: '改文件', write: '写文件', apply_patch: '改文件', patch: '改文件', multiedit: '改文件', replace: '改文件', edit_file: '改文件', write_file: '写文件',
-    grep: '搜代码', glob: '找文件', list: '列目录', ls: '列目录', webfetch: '读网页', websearch: '搜网页', web_search: '搜网页', search: '搜索', find: '查找', browser: '开浏览器', browse: '开浏览器', fetch: '抓网页',
-    question: '等你回答', ask: '等你回答', ask_user: '等你回答', gear: '干活',
+  function clipText(v, max) {
+    const t = String(v || '').replace(/\s+/g, ' ').trim()
+    return t.length > max ? t.slice(0, max) + '…' : t
   }
   const MOOD_COLOR = {
     working: '#7ee8ff', thinking: '#c4a8ff', result: '#7af0c8',
@@ -683,19 +697,24 @@
   function bubbleTasksFor(s) {
     const tasks = Array.isArray(s.tasks) ? s.tasks : []
     const counts = {}
+    const cats = {}
     for (const t of tasks) {
-      const icon = TOOL_ICON[(t.toolKey || '').toLowerCase()] || 'gear'
-      counts[icon] = (counts[icon] || 0) + 1
+      const cat = toolCategory(t.toolKey)
+      cats[cat.key] = cat
+      counts[cat.key] = (counts[cat.key] || 0) + 1
     }
-    let order = ['terminal', 'pencil', 'search', 'doc', 'bang', 'gear'].filter((k) => counts[k])
+    let order = TOOL_GROUP_ORDER.filter((k) => counts[k])
     if (!order.length) order = ['gear']
-    const items = order.slice(0, 3).map((icon) => ({ icon, label: ACTION_LABEL[icon] || '干活', stack: counts[icon], more: 0 }))
+    const items = order.slice(0, 3).map((key) => {
+      const cat = cats[key] || toolCategory(key)
+      return { icon: cat.icon || 'gear', label: cat.label || '干活', stack: counts[key], more: 0 }
+    })
     if (order.length > 3) items.push({ icon: '', label: '', stack: 0, more: order.length - 3 })
     return items
   }
 
   let lastBubbleKey = ''
-  const ACTION_LABEL = { terminal: '跑命令', pencil: '改文件', search: '搜代码', doc: '读文件', bang: '问问题', gear: '干活' }
+  const ACTION_LABEL = { terminal: '跑命令', code: '跑代码', pencil: '改文件', search: '搜代码', browser: '开浏览器', web: '查资料', doc: '读文件', task: '派任务', skill: '用技能', todo: '记待办', bang: '问问题', external: '外部工具', gear: '干活' }
   const STATUS_TEXT = {
     working: '干活中', thinking: '思考中…', result: '整理中…', waiting: '等你确认…',
     success: '搞定啦！', done: '搞定啦！', error: '呜…出错了', offline: '联系不上 Mac mini', connecting: '连接中…',
@@ -723,8 +742,10 @@
     else if (mood === 'success' || mood === 'done') statusIcon = 'check'
     else if (mood === 'error' || mood === 'offline') statusIcon = 'cross'
 
-    // 第一行：干活中直接是子任务，其余状态是状态文字
-    const statusText = working ? (items.length ? '' : '干活中') : (STATUS_TEXT[mood] || mood)
+    // 第一行：干活中直接是子任务，其余状态是状态文字；等你状态显示具体原因
+    const statusText = working
+      ? (items.length ? '' : '干活中')
+      : (mood === 'waiting' && s.waitLabel ? s.waitLabel : (STATUS_TEXT[mood] || mood))
 
     // 第二行：会话 · 时间
     let sessionText = ''
@@ -763,11 +784,13 @@
     // 悬停提示：完整明细
     const chips = items.map(it => it.more ? `+${it.more}` : it.label + (it.stack > 1 ? `×${it.stack}` : '')).join('、')
     const tip = [working ? (chips || '干活中') : statusText, line2]
-    if (working && tasks.length > 1) {
+    if (mood === 'waiting' && s.waitDetail) tip.push(s.waitDetail)
+    if (working && tasks.length) {
       const lines = tasks.slice(0, 5).map((t) => {
+        const cat = toolCategory(t.toolKey)
         const c = t.toolCount > 1 ? `×${t.toolCount}` : ''
-        const title = (t.title || '').length > 24 ? t.title.slice(0, 24) + '…' : (t.title || '')
-        return `· ${TOOL_LABEL[(t.toolKey || '').toLowerCase()] || t.toolKey || '干活'}${c} · ${title}`
+        const title = clipText(t.title || '', 24)
+        return `· ${cat.label}${c}${title ? ` · ${title}` : ''}`
       })
       tip.push(lines.join('\n'))
       if (tasks.length > 5) tip.push(`… 另有 ${tasks.length - 5} 个任务`)

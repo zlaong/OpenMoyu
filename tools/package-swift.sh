@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# 编译 Swift 原生版 OpenMoyu.app（默认交叉编译 x86_64，适配 Intel MacBook）。
+# 编译 Swift 原生版 OpenMoyu.app（默认 universal：同时包含 Apple Silicon arm64 与 Intel x86_64）。
 set -euo pipefail
 
 APP_NAME="OpenMoyu"
 DISPLAY_NAME="OpenMoyu"
 BUNDLE_ID="com.zlaong.openmoyu.swift"
 VERSION="0.2.0"
-TARGET_ARCH="${TARGET_ARCH:-x86_64}"
+TARGET_ARCH="${TARGET_ARCH:-universal}"
 MIN_MACOS="14.0"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -24,13 +24,27 @@ mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources/assets/swift"
 SOURCES=()
 for f in "$ROOT"/swift/Sources/*.swift; do SOURCES+=("$f"); done
 
-xcrun swiftc \
-  -swift-version 5 -O \
-  -target "${TARGET_ARCH}-apple-macos${MIN_MACOS}" \
-  -sdk "$SDK" \
-  -framework AppKit -framework SwiftUI -framework AVFoundation -framework QuartzCore -framework CoreMedia \
-  "${SOURCES[@]}" \
-  -o "$OUT/Contents/MacOS/$APP_NAME"
+compile_arch() {
+  local arch="$1" out="$2"
+  xcrun swiftc \
+    -swift-version 5 -O \
+    -target "${arch}-apple-macos${MIN_MACOS}" \
+    -sdk "$SDK" \
+    -framework AppKit -framework SwiftUI -framework AVFoundation -framework QuartzCore -framework CoreMedia \
+    "${SOURCES[@]}" \
+    -o "$out"
+}
+
+BIN="$OUT/Contents/MacOS/$APP_NAME"
+if [ "$TARGET_ARCH" = "universal" ] || [ "$TARGET_ARCH" = "universal2" ]; then
+  TMP_BIN="$(mktemp -d)"
+  compile_arch arm64 "$TMP_BIN/OpenMoyu-arm64"
+  compile_arch x86_64 "$TMP_BIN/OpenMoyu-x86_64"
+  lipo -create "$TMP_BIN/OpenMoyu-arm64" "$TMP_BIN/OpenMoyu-x86_64" -output "$BIN"
+  rm -rf "$TMP_BIN"
+else
+  compile_arch "$TARGET_ARCH" "$BIN"
+fi
 
 cp "$ROOT/assets/icon/AppIcon.icns" "$OUT/Contents/Resources/AppIcon.icns"
 cp "$ROOT/assets/swift/skins.json" "$OUT/Contents/Resources/assets/swift/skins.json"

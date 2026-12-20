@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ANIMS_DIR = os.path.join(ROOT, 'assets', 'anims')
@@ -36,9 +37,19 @@ def convert(webm_path, mov_path, jobs_skip=True, q=None, alpha_quality='0.75'):
     if q is not None:
         enc += ['-q:v', str(q)]
     enc += ['-alpha_quality', str(alpha_quality)]
+    # WebM 是直通 alpha（straight），而 VideoToolbox 编码出的 HEVC 会标记为预乘 alpha（PremultipliedAlpha），
+    # 不预乘会让播放器把半透明边缘当预乘数据合成，出现发亮的白边；同时补齐 BT.709 SDR 色彩标记，
+    # 避免 HDR/EDR 显示器把无标记视频按未知传输曲线处理导致主体偏暗。
+    vf = (
+        'format=gbrap:alpha_modes=straight,'
+        'premultiply_dynamic,'
+        'format=bgra:alpha_modes=premultiplied,'
+        'setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709'
+    )
     cmd = [
         'ffmpeg', '-y', '-loglevel', 'error',
         '-c:v', 'libvpx-vp9', '-i', webm_path,
+        '-vf', vf,
         *enc, '-tag:v', 'hvc1', '-pix_fmt', 'bgra', '-an', tmp,
     ]
     r = subprocess.run(cmd, capture_output=True, text=True)
@@ -51,8 +62,14 @@ def convert(webm_path, mov_path, jobs_skip=True, q=None, alpha_quality='0.75'):
 
 
 def main():
+    args = sys.argv[1:]
+    force = '--force' in args
+    jobs = 4
+    if '--jobs' in args:
+        jobs = max(1, int(args[args.index('--jobs') + 1]))
     os.makedirs(MEDIA_DIR, exist_ok=True)
     skins = {}
+    tasks = []  # (src, dst, dst_rel, q, alpha_quality)
 
     # ---- DeepSeek（fish-pet 109 段动画）----
     fish_manifest_path = os.path.join(ANIMS_DIR, 'manifest.js')
@@ -66,8 +83,7 @@ def main():
             dst = os.path.join(MEDIA_DIR, dst_rel)
             if os.path.exists(src):
                 # DeepSeek 素材是 960×540 高清版，用稍低码率控制包体积（仍远清晰于旧 480×270）
-                if convert(src, dst, q=40, alpha_quality='0.5'):
-                    print('convert', dst_rel, flush=True)
+                tasks.append((src, dst, dst_rel, 40, '0.5'))
             fish_files[name] = dst_rel
         pools = fish.get('pools', {})
         work = pools.get('work', [])
@@ -114,8 +130,7 @@ def main():
                 dst_rel = f'{skin_id}/{key}.mov'
                 dst = os.path.join(MEDIA_DIR, dst_rel)
                 if os.path.exists(src):
-                    if convert(src, dst):
-                        print('convert', dst_rel, flush=True)
+                    tasks.append((src, dst, dst_rel, None, '0.75'))
                 files[key] = dst_rel
             skins[skin_id] = {
                 'label': conf.get('label', skin_id),
@@ -137,6 +152,14 @@ def main():
                 'clicks': conf.get('clicks', []),
                 'random': conf.get('clicks', []),
             }
+
+    def run_task(task):
+        src, dst, dst_rel, q, alpha_quality = task
+        if convert(src, dst, jobs_skip=not force, q=q, alpha_quality=alpha_quality):
+            print('convert', dst_rel, flush=True)
+
+    with ThreadPoolExecutor(max_workers=jobs) as ex:
+        list(ex.map(run_task, tasks))
 
     manifest = {'skins': skins}
     with open(os.path.join(OUT_DIR, 'skins.json'), 'w', encoding='utf-8') as f:

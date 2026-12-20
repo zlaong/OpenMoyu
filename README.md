@@ -1,5 +1,7 @@
 # OpenMoyu · 你的 AI 娘桌面摸鱼伴侣
 
+> ⚠️ **说明：本项目目前尚未开发完毕，仅用于自用娱乐，不是正式发布版本。功能、界面和接口都还可能随时调整。**
+
 盯着终端等 AI 写代码太无聊？OpenMoyu 把你的 OpenCode 工作状态变成桌面上会随时换装的二次元 AI 娘——模型负责干活，她负责陪你摸鱼。
 
 MacBook 上的菜单栏 + 桌面宠物应用。直接通过 tailnet 读取 Mac mini 的 OpenCode 服务，
@@ -19,11 +21,11 @@ MacBook 上的菜单栏 + 桌面宠物应用。直接通过 tailnet 读取 Mac m
 - 多模型同时活跃：主角色跟随最近活跃模型，设置页列出同时活跃的模型；切换角色时带缩放淡出/弹入闪光动画
 - 头顶像素气泡（两行左对齐）：
   - 样式：深色方框 + 米白描边 + 1px 黑色外轮廓 + 小圆角 + 右下硬阴影 + 底部尖头尾巴
-  - 第一行：干活中直接显示子任务（图标 + 文字 + 数量，同类合并为 ×N，最多 3 类，超出折叠为 +N）；还没有子任务时显示扳手图标 +「干活中」；其他状态显示状态文字 + 状态图标
-  - 第二行：会话标题（多个会话聚合为「N 个对话」）+ 本次运行时长
-  - 等你确认优先级最高（挂起的权限或提问），完成后清除；空闲、离线、连接中自动隐藏
+  - 第一行：干活中直接显示子任务（图标 + 文字 + 数量，同类合并为 ×N，最多 3 类，超出折叠为 +N）；动作只展示分类：跑命令 / 跑代码 / 改文件 / 搜代码 / 查资料 / 开浏览器 / 读文件 / 派任务 / 用技能 / 记待办 / 外部工具；还没有子任务时显示扳手图标 +「干活中」；其他状态显示状态文字 + 状态图标
+  - 第二行：会话标题（多个会话聚合为「N 个对话」）+ 本次运行时长；子代理会话归并到父对话，不单独计数
+  - 等你确认优先级最高（挂起的权限或提问），直接显示等待原因（如「等你确认：改文件」「等你回答：xxx」），完成后清除；空闲、离线、连接中自动隐藏
   - 动效：子任务图标和文字从左到右逐个波浪弹跳；思考 / 等你确认图标闪烁；出错抖动；搞定啦对勾跳动并从顶部迸出彩带
-  - 悬停查看各任务明细
+  - 悬停查看各任务分类与等待详情
 
 ## 两条技术线
 
@@ -46,7 +48,7 @@ tools/extract-fish-assets.py   从 fish-pet 提取动画素材
 tools/build-aboutme-skins.py   下载 aboutme-pets 角色动作并转透明 WebM
 tools/build-swift-assets.py    把 WebM 转成 HEVC 透明 .mov，并生成 Swift 清单
 tools/package-mac.sh           打包 Electron 版 OpenMoyu.app
-tools/package-swift.sh         编译 Swift 版 OpenMoyu.app（默认交叉编译 x86_64）
+tools/package-swift.sh         编译 Swift 版 OpenMoyu.app（默认 universal：arm64 + x86_64）
 THIRD_PARTY_NOTICES.md   第三方素材署名与许可
 ```
 
@@ -59,7 +61,7 @@ python3 tools/extract-fish-assets.py <fish-pet 的 gui-experimental.cjs 路径> 
 npm start
 npm run package:mac         # 产出 dist/OpenMoyu.app
 
-# Swift 原生版（在 Mac mini 上交叉编译 x86_64）
+# Swift 原生版（在 Mac mini 上编译 universal：Apple Silicon + Intel）
 python3 tools/build-swift-assets.py   # 生成 assets/swift（HEVC 透明 mov + skins.json）
 bash tools/package-swift.sh           # 产出 dist/OpenMoyu.app
 ```

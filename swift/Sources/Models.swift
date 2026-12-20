@@ -112,6 +112,12 @@ struct ActiveModelInfo: Equatable {
     var count: Int
 }
 
+struct SessionInfoItem: Equatable {
+    var title: String
+    var model: String
+    var agent: String
+}
+
 enum Mood: String {
     case working, thinking, result, waiting, success, error, idle, offline, connecting
 }
@@ -132,6 +138,9 @@ struct RuntimeState {
     var since: Double
     var error: String?
     var now: Double
+    var waitLabel: String = ""
+    var waitDetail: String = ""
+    var sessions: [SessionInfoItem] = []
 }
 
 struct SettingsSnapshot: Equatable {
@@ -151,4 +160,27 @@ struct SettingsSnapshot: Equatable {
     var mood: Mood = .connecting
     var model: String = ""
     var tool: String? = nil
+    var petVisible: Bool = true
+    var alwaysOnTop: Bool = true
+    var loginAtStartup: Bool = false
+}
+
+/// 信息面板里的动作分类名称（与气泡、Electron 面板保持一致）
+func toolCategoryLabel(_ toolKey: String?) -> String {
+    switch (toolKey ?? "").lowercased() {
+    case "shell", "bash", "terminal", "command", "pty", "shell_command": return "跑命令"
+    case "execute": return "跑代码"
+    case "edit", "write", "apply_patch", "patch", "multiedit", "replace", "edit_file", "write_file": return "改文件"
+    case "grep", "glob", "list", "ls", "find": return "搜代码"
+    case "webfetch", "websearch", "web_search", "fetch", "search": return "查资料"
+    case "browser", "browse": return "开浏览器"
+    case "read", "read_file", "view", "cat", "open": return "读文件"
+    case "task", "subagent": return "派任务"
+    case "skill": return "用技能"
+    case "todowrite", "todo", "todo_write", "plan": return "记待办"
+    case "question", "ask", "ask_user": return "问问题"
+    default:
+        let raw = (toolKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty || raw.lowercased() == "tool" ? "干活" : "外部工具"
+    }
 }
