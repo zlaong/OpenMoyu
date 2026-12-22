@@ -6,6 +6,11 @@
 <p align="center">你的 AI 娘桌面摸鱼伴侣</p>
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
+  <img src="https://img.shields.io/badge/platform-macOS-black?logo=apple" alt="macOS" />
+  <img src="https://img.shields.io/badge/Swift-5-orange?logo=swift&logoColor=white" alt="Swift 5" />
+  <img src="https://img.shields.io/badge/Electron-38-47848F?logo=electron&logoColor=white" alt="Electron 38" />
+  <img src="https://img.shields.io/badge/assets-CC%20BY--NC--SA%204.0-ff69b4" alt="Assets: CC BY-NC-SA 4.0" />
+  <img src="https://img.shields.io/badge/status-personal%20use-ffb347" alt="Personal use" />
 </p>
 
 > ⚠️ **说明：本项目目前尚未开发完毕，仅用于自用娱乐，不是正式发布版本。功能、界面、接口和素材都可能随时调整。**
@@ -14,19 +19,80 @@
 
 盯着终端等 AI 写代码太无聊？OpenMoyu 把你的 OpenCode 工作状态变成桌面上会随时换装的二次元 AI 娘——模型负责干活，她负责陪你摸鱼。
 
-这是一个 macOS 菜单栏 + 桌面宠物应用，直接通过 tailnet 读取 Mac mini 上的 OpenCode 服务，根据活跃会话的模型与运行状态切换角色动画、头顶气泡和菜单栏图标。
+这是一个 macOS 菜单栏 + 桌面宠物应用，直接通过 tailnet 读取 Mac mini 上的 OpenCode 服务，根据活跃会话的模型与运行状态切换角色动画、头顶气泡和菜单栏图标；菜单栏面板和主窗口还可以直接处理权限确认、表单提问，并查看每个活跃对话的进度。
+
+## 界面预览
+
+### 主窗口 · 角色与动作预览
+
+![OpenMoyu 主窗口](assets/screenshots/settings-main.png)
+
+宽屏桌面应用布局：左侧固定导航（常规 / 角色 / 桌宠 / OpenCode 服务 / 关于），右侧内容区。角色页上方展示四位角色，下方是**动作预览**——点右侧动作按钮切换动作，点画面可重播。点角色卡片只进入预览（「待切换」），再点右下角「切换为「××」」才会真正切换。
+
+### 菜单栏面板
+
+Animal Crossing 风格的暖色手账面板：顶部是当前活跃角色、台词和三个小操作按钮（打开 OpenCode / 桌宠显隐 / 设置），中间展示待你处理的请求、活跃对话进度和结果通知。
+
+| 活跃对话进度 | 等你确认（权限） | 等你回答（提问） |
+| :---: | :---: | :---: |
+| <img src="assets/screenshots/panel-multi.png" width="300" alt="活跃对话进度" /> | <img src="assets/screenshots/panel-permission.png" width="300" alt="等你确认" /> | <img src="assets/screenshots/panel-question.png" width="300" alt="等你回答" /> |
+| 每个对话显示模型、状态、耗时和最近动作步骤；鼠标悬停可中断 | 直接点拒绝 / 总是允许 / 允许，不用切回 OpenCode | 选项、自由输入、多选、是/否，提交即继续 |
+
+| 完成通知 | 出错通知 |
+| :---: | :---: |
+| <img src="assets/screenshots/panel-done.png" width="300" alt="完成通知" /> | <img src="assets/screenshots/panel-error.png" width="300" alt="出错通知" /> |
+| 你不在时任务完成，顶部出现绿色结果横幅与步数/用时 | 执行失败显示红色横幅与错误原因 |
+
+### 状态图标拆解
+
+![菜单栏状态图标](assets/screenshots/status-icons.png)
+
+顶部菜单栏用「单色小鱼 + 两字状态」表达当前状态；等待、完成、出错会在小鱼右上角叠加角标：
+
+| 状态 | 菜单栏文字 | 图标细节 | 桌宠动作 |
+|---|---|---|---|
+| 干活中 | 干活 | 身后速度线左右摆动 | 写毛笔字 / 侦探搜索 / 工作加班（按工具分类） |
+| 思考中 | 思考 | 头顶问号 | 思考冒泡 |
+| 整理中 | 整理 | 右上角纸页 | 清点归档 |
+| 等你 | 等你 | 感叹号闪烁 | 原地踱步张望 |
+| 完成 | 完成 | 右上角对勾 | 雀跃庆祝 + 头顶彩带 |
+| 出错 | 出错 | 右上角叉号 | 垂头叹气冒汗 |
+| 空闲 | 空闲 | 普通小鱼 | 待机呼吸 / 打盹 |
+| 连接中 | 连接 | 普通小鱼 | 等待连接 |
+| 离线 | 离线 | 空心小鱼 | 哭泣提示 |
+
+### 消息通知拆解
+
+| 类型 | 触发时机 | 面板表现 | 可执行操作 |
+|---|---|---|---|
+| 权限确认 | OpenCode 发起 `permission.asked` / 轮询到挂起权限 | 顶部黄色纸卡「等你确认」，显示动作和资源路径 | 拒绝 / 总是允许 / 允许 ♡ |
+| 表单提问 | OpenCode 发起 `form.created` / 轮询到待回答表单 | 顶部蓝色纸卡「等你回答」，按字段渲染选项或输入框 | 选择 / 输入 / 提交回答 |
+| 完成通知 | 会话执行成功结束 | 绿色横幅「搞定啦 ✧ 会话名」，显示执行步数和耗时 | 查看（打开 OpenCode）/ 关闭 |
+| 出错通知 | 会话执行失败 | 红色横幅「呜…出错了」，直接显示错误原因 | 查看 / 关闭 |
+
+> 等待权限或提问时，菜单栏会切换为「等你」并闪烁感叹号，桌宠气泡和头顶状态同步提示；提交后等待卡片自动消失并恢复后续进度。
 
 ## 功能特性
 
-### 菜单栏与桌面宠物
+### 菜单栏与菜单栏面板
 
 - 顶部菜单栏：单色小鱼图标 + 两字状态（干活 / 思考 / 整理 / 等你 / 完成 / 出错 / 空闲 / 离线 / 连接）
-  - 干活中：身后速度线摆动；思考中：头顶问号；整理中：纸页；等你确认：感叹号闪烁；完成 / 出错：对勾 / 叉
-- 菜单栏状态面板：展示当前状态、模型、会话与快捷操作
-- 桌面透明角色：可在屏幕间置顶、拖动、点击互动、双击打开 OpenCode
+- 左键和右键都打开同一套菜单栏面板（不再维护第二套原生菜单）
+- 面板顶部：当前活跃角色头像、角色名牌、状态胶囊、角色台词；右上角三个小圆按钮：打开 OpenCode、桌宠显隐、设置
+- 等你处理：权限请求直接审批、提问表单直接填写提交，支持选项、自由输入、多选、布尔和数字字段
+- 活跃对话：最多显示 5 个活跃对话，每个对话展示模型、状态、耗时和最近步骤（已完成 / 进行中），鼠标悬停显示中断按钮
+- 结果通知：最近一次完成 / 出错显示在面板顶部，15 分钟内有效，可关闭，点开可跳转 OpenCode
+- 空闲 / 离线：空闲显示当前角色打盹插画；离线显示错误原因与重新连接 / 打开设置入口
+- 面板高度随内容自适应，内容超出屏幕时自动滚动
+
+### 桌面宠物
+
+- 透明角色窗口：可在屏幕间置顶、拖动、点击互动、双击打开 OpenCode
 - 四套统一画风形象：蓝毛小女仆（DeepSeek）、花花娘（Claude）、白龙娘（GPT）、猫娘（Gemini）
-- 多模型同时活跃：主角色跟随最近活跃模型，设置页列出同时活跃的模型；切换角色时带缩放淡出/弹入闪光动画
-- 干活中细分为三档动作：改/写文件→写毛笔字，搜代码/查资料/开浏览器→侦探搜索，其余→工作加班；分类稳定 1.5 秒且当前动画至少播 3 秒后才平滑切换
+- 多模型同时活跃：主角色跟随最近活跃模型，切换角色时带缩放淡出 / 弹入效果
+- 干活中细分为三档动作：改 / 写文件 → 写毛笔字，搜代码 / 查资料 / 开浏览器 → 侦探搜索，其余 → 工作加班；分类稳定 1.5 秒且当前动画至少播 3 秒后才平滑切换
+- 拖拽使用系统原生窗口拖拽，拖动期间暂停气泡与状态刷新，松手后补刷
+- 空闲休眠：空闲超过设定分钟数后桌宠自动退场，OpenCode 再次活跃时自动重新进入
 
 ### 头顶像素气泡（两行左对齐）
 
@@ -40,25 +106,32 @@
 - 动效：子任务图标和文字从左到右逐个波浪弹跳；思考 / 等你确认图标闪烁；出错抖动；搞定啦对勾跳动并从顶部迸出彩带
 - 悬停查看各任务分类与等待详情
 
-### 设置窗口
+### 设置主窗口
 
-菜单栏「设置…」中支持：
+设置页也是应用主窗口，关闭后销毁窗口与预览播放器，桌宠和菜单栏继续在后台运行：
 
-- 形象模式：自动跟随当前活跃模型 / 固定形象
-- 宠物大小：60%–180% 实时缩放
-- 气泡透明度：30%–100% 可调（只影响气泡底色和尾巴内部，文字与描边保持清晰）
-- 空闲休眠：空闲超过设定分钟数后桌宠自动退场休眠（默认 5 分钟，可关闭），OpenCode 再次活跃时自动重新进入
-- OpenCode 本地 / 远程服务地址与连接测试
-- 查看当前活跃模型
+- **角色页**：四位角色 2×2 卡片预览；点击卡片先预览（标「待切换」），右下角按钮确认后才切换为固定形象；支持动作预览，点击动作按钮切换播放、点画面重播
+- **桌宠页**：宠物大小（60%–180% 实时缩放）、气泡透明度（30%–100%，只影响气泡底色与尾巴内部，文字描边保持清晰）、空闲休眠（关闭 / 1–30 分钟）、回到默认位置
+- **OpenCode 服务页**：本地自动检测 / 自定义远程地址与密码、保存并应用、测试连接、查看当前活跃模型
+- **常规页**：窗口置顶、开机自动启动、回到默认位置、立即刷新状态、Token Hub 看板（配置后显示）、退出 OpenMoyu
+- **关于页**：当前形象、版本信息、素材署名与许可
+
+### 窗口与 Dock 行为
+
+- 平时只驻留菜单栏和桌面宠物，不占 Dock
+- 打开主窗口（设置页）时临时切换为普通应用，Dock 中显示图标；关闭窗口真正销毁后立即退回纯菜单栏模式，图标和运行小圆点一起消失
+- 手动从 Dock / 应用程序启动会弹出主窗口；登录自启动时不弹窗，只后台待命
 
 ## 技术架构
 
 - **Electron 版**：`OpenMoyu.app`（Web 技术，直接播放透明 WebM）
 - **Swift 原生版**：`OpenMoyu.app`（AppKit/SwiftUI + 自研透明视频播放器，目标是把 Intel 机型资源占用压到最低）
   - 用 `AVAssetReader`（VideoToolbox 硬件解码）读取 `.mov`，拿到 `CVPixelBuffer` 的 IOSurface 零拷贝纹理，再经 Metal shader 直接绘制到 `CAMetalLayer`，不再经过 AVPlayer / AVPlayerLayer / CoreAnimation 的透明视频合成链路
-  - 新版高清 DeepSeek 素材拆成「不透明 HEVC 颜色层（yuv420p）+ 独立灰度 alpha 层」两个文件：把透明通道作为 yuv420p 的 Y 平面编码，解码后走原生 420v 硬件格式，在 Metal shader 里做 YUV→RGB 与 alpha 合成，避开 Intel 上 HEVC-alpha 慢路径和 BGRA 软件转换；慢动作片段（待机/思考/等待/整理/出错/写毛笔字等）降到 15fps，其它保持 30fps
+  - 新版高清 DeepSeek 素材拆成「不透明 HEVC 颜色层（yuv420p）+ 独立灰度 alpha 层」两个文件：把透明通道作为 yuv420p 的 Y 平面编码，解码后走原生 420v 硬件格式，在 Metal shader 里做 YUV→RGB 与 alpha 合成，避开 Intel 上 HEVC-alpha 慢路径和 BGRA 软件转换；慢动作片段（待机 / 思考 / 等待 / 整理 / 出错 / 写毛笔字等）降到 15fps，其它保持 30fps
   - 每条新版高清动画按整段 alpha 并集包围盒记录裁剪框（`tools/crops.json`），转码时直接裁掉透明画布再编码，播放时再按裁剪框摆回原画布位置；既减少解码像素量，又缩小 GPU 填充面积与 WindowServer 合成脏区域
+  - 双显卡 Intel Mac 上优先选择低功耗 / 核显设备，并声明 `NSSupportsAutomaticGraphicsSwitching`，避免唤醒独显
   - 旧版 109 条 DeepSeek 素材（960×540 / 24fps）仍走 HEVC-alpha 单文件 + BGRA 路径
+  - 设置窗口使用独立的 `SettingsStore` 发布源，只跟随设置数据变化，不被桌宠每秒状态刷新拖累重绘
 
 ## 目录结构
 
@@ -74,15 +147,18 @@ swift/Sources/                  Swift 原生版源码
   PetController.swift           状态机、OpenCode 连接、菜单栏与窗口控制
   PetWindow.swift               桌宠窗口与像素气泡
   MenuPanelView.swift           菜单栏状态面板
-  SettingsView.swift            设置界面
+  SettingsView.swift            设置主窗口（侧边栏 + 角色 / 动作预览）
   MenuBarIcon.swift             菜单栏小鱼图标
+  main.swift                    应用入口与 Dock / 主窗口生命周期
 tools/                          素材清洗、提取、转换与打包脚本
   despill-webm.py               去除绿幕边缘溢色 + alpha bleed，重编码透明 VP9 WebM
   build-swift-assets.py         生成 HEVC 透明 mov + skins.json（含裁剪框）
   crops.json                    新版 DeepSeek 动画的透明区域裁剪框元数据
 assets/avatars/                 菜单栏面板与对话卡片使用的角色头像
+assets/screenshots/             README 截图
 assets/icon/                    App 图标（AppIcon-1024.png / AppIcon.icns）
 THIRD_PARTY_NOTICES.md          第三方素材署名与许可
+LICENSE                         MIT License（仅覆盖项目代码）
 ```
 
 > 说明：`assets/anims/`、`assets/skins/`、`assets/swift/` 是大体积动画素材（含转换后的 mov/webm），不纳入 Git 仓库；`tools/crops.json` 为体积很小的裁剪框元数据，随代码仓库提交。
@@ -121,7 +197,7 @@ bash tools/package-swift.sh           # 产出 dist/OpenMoyu.app
 
 默认使用**本地 OpenCode 服务**：程序会自动读取 `~/.local/state/opencode/service.json` 里的实际地址和密码，不需要手动配置。
 
-需要连接远程 / 自定义服务时，在「设置… → OpenCode 服务」里选择「自定义 / 远程服务」，填写服务地址（`http://IP:端口`）和密码（对应 OpenCode 的 `OPENCODE_SERVER_PASSWORD`），可以点「测试连接」先验证。旧版配置文件没有 `connectionMode` 时，会把原来填过的远程地址自动保留为自定义模式。
+需要连接远程 / 自定义服务时，在主窗口「OpenCode 服务」页选择「自定义 / 远程服务」，填写服务地址（`http://IP:端口`）和密码（对应 OpenCode 的 `OPENCODE_SERVER_PASSWORD`），可以点「测试连接」先验证。旧版配置文件没有 `connectionMode` 时，会把原来填过的远程地址自动保留为自定义模式。
 
 ## 配置
 
@@ -149,14 +225,33 @@ bash tools/package-swift.sh           # 产出 dist/OpenMoyu.app
 - `scale`：宠物缩放比例（60%–180%）
 - `bubbleOpacity`：气泡透明度（0.3–1.0）
 - `idleSleepMinutes`：空闲多少分钟后自动退场休眠（0 表示关闭，默认 5 分钟）
-- `tokenHubUrl`：可选的 Token Hub 看板链接，填写后菜单栏会出现「打开 Token Hub 看板」
+- `tokenHubUrl`：可选的 Token Hub 看板链接，填写后主窗口与菜单栏会出现看板入口
 
 首次启动会自动从旧目录 `OpenCodePet/config.json` 迁移配置（如果新目录还没有配置）。
 
-## 素材与许可
+## 开源与第三方组件
 
-本项目**代码**采用 [MIT License](LICENSE)。
+本项目**代码**采用 [MIT License](LICENSE)；但角色立绘、动画与头像等**素材**采用非商业许可，不适用 MIT。第三方组件与素材清单如下，完整署名与许可见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)：
 
-角色动画来自 aboutme-pets / crosspet（CC BY-NC-SA 4.0）与 fish-pet / dsh-pet，**仅限个人与非商业使用**，公开分享须保留署名并采用相同许可。详见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
+| 组件 / 素材 | 用途 | 许可 / 说明 |
+|---|---|---|
+| OpenMoyu 自研代码 | Electron / Swift 应用源码、界面、状态机与工具脚本 | MIT License |
+| [Electron](https://www.electronjs.org/) 38 | Electron 版运行时（内置 Chromium / Node.js） | MIT；Chromium / Node.js 遵循各自开源许可，未修改分发 |
+| [crosspet](https://github.com/lokicorvus/crosspet) | 角色立绘形象与 `assets/avatars/` 头像素材 | CC BY-NC-SA 4.0（署名、非商业、相同方式共享） |
+| [aboutme-pets](https://github.com/hunmer/aboutme-pets) | Claude / GPT / Gemini 角色动作精灵图（转换为 Swift 版透明 `.mov`） | 仓库无独立根 LICENSE，README 声明非商业使用；形象衍生自 crosspet |
+| dsh-pet / fish-pet / DeepWhale-Desktop | DeepSeek「蓝毛小女仆」动画素材 | 代码 MIT；动画素材禁止商用；署名 ZipZipPipe、vlln/whale-girl、PC2005-cloud、heimoshuiyu 等（详见 NOTICE） |
+| Apple 系统框架与 SF Symbols | AppKit / SwiftUI / AVFoundation / Metal / SF Symbols | Apple SDK 与系统符号许可，仅在 macOS 内运行时使用，不单独分发 |
+| macOS 系统字体 | 界面文字（PingFang / Hiragino 等） | Apple 系统字体，不随项目打包分发 |
+| 同人声明 | Claude / GPT / Gemini / DeepSeek 等品牌拟人形象 | 非官方同人创作，与各 AI 厂商无关，品牌与商标归各自权利人 |
 
-本项目为个人自用的非官方同人项目，与各 AI 厂商无关；相关名称与商标归各自权利人所有。
+**使用边界（重要）：**
+
+- ✅ 个人自用、修改、本地运行：允许
+- ✅ 免费公开分享：允许，但必须保留 crosspet、aboutme-pets、dsh-pet 等署名与 CC BY-NC-SA 4.0 许可声明，且衍生图片 / 动画素材按相同许可共享
+- ❌ 商业用途：禁止（包括付费产品、广告、打包售卖、商业二次分发等）
+- ❌ 去除署名、冒用官方名义或使用品牌商标暗示合作：禁止
+
+## License
+
+- 代码：[MIT License](LICENSE)
+- 第三方素材：[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)（CC BY-NC-SA 4.0 等非商业许可）
