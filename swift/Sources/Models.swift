@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 func nowSec() -> Double { Date().timeIntervalSinceReferenceDate }
 
@@ -251,6 +252,11 @@ struct SettingsSnapshot: Equatable {
     var petVisible: Bool = true
     var alwaysOnTop: Bool = true
     var loginAtStartup: Bool = false
+}
+
+/// 设置窗口专用的发布源：只跟随设置快照变化，避免桌宠每秒状态刷新拖累设置页重绘
+final class SettingsStore: ObservableObject {
+    @Published var snapshot = SettingsSnapshot()
 }
 
 /// 信息面板里的动作分类名称（与气泡、Electron 面板保持一致）

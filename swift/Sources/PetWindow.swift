@@ -1190,35 +1190,46 @@ final class PetView: NSView {
 
     // ---------- 鼠标交互 ----------
     override func mouseDown(with event: NSEvent) {
+        guard let win = window else { return }
         let p = convert(event.locationInWindow, from: nil)
         guard isInHitArea(p) else { return }
-        mouseStart = NSEvent.mouseLocation
-        dragOrigin = window?.frame.origin ?? .zero
+
+        // 交给系统原生窗口拖拽：由 WindowServer 接管移动，比在 mouseDragged 里逐帧 setFrameOrigin 平滑得多
+        let startOrigin = win.frame.origin
+        let wasMovable = win.isMovable
+        var dragStarted = false
+        let dragTimer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self, weak win] _ in
+            guard let self = self, let win = win, !dragStarted else { return }
+            let dx = win.frame.origin.x - startOrigin.x
+            let dy = win.frame.origin.y - startOrigin.y
+            if hypot(dx, dy) > 4 {
+                dragStarted = true
+                self.dragging = true
+                self.onDragStarted?()
+            }
+        }
+        RunLoop.main.add(dragTimer, forMode: .common)
+        win.isMovable = true
+        win.performDrag(with: event)
+        dragTimer.invalidate()
+        win.isMovable = wasMovable
+
+        if !dragStarted {
+            let dx = win.frame.origin.x - startOrigin.x
+            let dy = win.frame.origin.y - startOrigin.y
+            if hypot(dx, dy) > 4 {
+                dragStarted = true
+                dragging = true
+                onDragStarted?()
+            }
+        }
         dragging = false
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let window = window else { return }
-        let cur = NSEvent.mouseLocation
-        let dx = cur.x - mouseStart.x
-        let dy = cur.y - mouseStart.y
-        if !dragging && hypot(dx, dy) > 4 {
-            dragging = true
-            onDragStarted?()
-        }
-        if dragging {
-            window.setFrameOrigin(NSPoint(x: dragOrigin.x + dx, y: dragOrigin.y + dy))
-        }
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        if dragging {
-            dragging = false
+        if dragStarted {
             onDragEnded?()
             return
         }
-        let p = convert(event.locationInWindow, from: nil)
-        guard isInHitArea(p) else { return }
+
+        // 没移动就是一次点击
         let now = nowSec()
         if now - lastClickAt < 0.35 {
             lastClickAt = 0
@@ -1228,6 +1239,10 @@ final class PetView: NSView {
         lastClickAt = now
         // 单击互动：播放点击动作（由 controller 根据当前皮肤提供）
         NotificationCenter.default.post(name: .petClicked, object: nil)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        // mouseDown 里的原生拖拽/点击逻辑已经覆盖，不再单独处理
     }
 
     override func rightMouseDown(with event: NSEvent) {

@@ -1,269 +1,1111 @@
 import SwiftUI
+import AppKit
+import QuartzCore
+
+// MARK: - 动作预览播放器
+
+private struct ActionPreviewPlayer: NSViewRepresentable {
+    let url: URL
+    let alphaURL: URL?
+    let loop: Bool
+    let crop: CGRect?
+    let token: Int
+
+    func makeNSView(context: Context) -> PreviewVideoNSView {
+        PreviewVideoNSView()
+    }
+
+    func updateNSView(_ nsView: PreviewVideoNSView, context: Context) {
+        nsView.play(url: url, alphaURL: alphaURL, loop: loop, crop: crop, token: token)
+    }
+}
+
+private final class PreviewVideoNSView: NSView {
+    private let player = TransparentVideoPlayer()
+    private var link: CADisplayLink?
+    private var currentKey = ""
+    private var currentCrop = CGRect(x: 0, y: 0, width: 1, height: 1)
+    private var shouldPlay = false
+    private var observers: [NSObjectProtocol] = []
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        layer?.masksToBounds = true
+        layer?.addSublayer(player.layer)
+        let l = self.displayLink(target: self, selector: #selector(onTick(_:)))
+        l.add(to: .main, forMode: .common)
+        l.isPaused = true
+        link = l
+        player.onActiveChange = { [weak self] active in
+            guard let self = self else { return }
+            let visible = self.window?.occlusionState.contains(.visible) ?? true
+            self.link?.isPaused = !(active && visible && self.shouldPlay)
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    deinit {
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+        link?.invalidate()
+        player.stop()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+        observers.removeAll()
+        guard let win = window else {
+            player.pause()
+            return
+        }
+        let names: [Notification.Name] = [NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification, NSWindow.didChangeOcclusionStateNotification, NSWindow.willCloseNotification]
+        for name in names {
+            let token = NotificationCenter.default.addObserver(forName: name, object: win, queue: .main) { [weak self] _ in
+                self?.syncPlaybackState()
+            }
+            observers.append(token)
+        }
+        updateLayout()
+        syncPlaybackState()
+    }
+
+    override func layout() {
+        super.layout()
+        updateLayout()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        updateLayout()
+    }
+
+    private func updateLayout() {
+        let b = bounds
+        guard b.width > 0, b.height > 0 else { return }
+        let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        player.updateLayout(bounds: b, scale: backing, crop: currentCrop)
+    }
+
+    @objc private func onTick(_ link: CADisplayLink) {
+        player.tick()
+    }
+
+    private func syncPlaybackState() {
+        let visible = window?.occlusionState.contains(.visible) ?? false
+        if shouldPlay && visible {
+            player.resume()
+        } else {
+            player.pause()
+        }
+    }
+
+    func play(url: URL, alphaURL: URL?, loop: Bool, crop: CGRect?, token: Int) {
+        let key = "\(url.path)|\(alphaURL?.path ?? "")|\(loop)|\(token)"
+        guard key != currentKey else { return }
+        currentKey = key
+        currentCrop = crop ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+        shouldPlay = true
+        updateLayout()
+        player.play(url: url, alphaURL: alphaURL, loop: loop) {}
+        syncPlaybackState()
+    }
+}
+
+// MARK: - 设置窗口
 
 struct SettingsView: View {
-    @ObservedObject var app: PetController
+    let app: PetController
+    @ObservedObject var store: SettingsStore
 
+    enum Tab: String, CaseIterable, Identifiable {
+        case general, character, pet, connection, about
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .general: return "常规"
+            case .character: return "角色"
+            case .pet: return "桌宠"
+            case .connection: return "OpenCode 服务"
+            case .about: return "关于"
+            }
+        }
+        var subtitle: String {
+            switch self {
+            case .general: return "系统行为与维护操作"
+            case .character: return "选一个喜欢的 AI 娘，点动作预览看看她会做什么"
+            case .pet: return "调整桌宠大小、气泡和空闲休眠"
+            case .connection: return "连接本机或远程的 OpenCode 后台服务"
+            case .about: return "版本信息与素材署名"
+            }
+        }
+        var icon: String {
+            switch self {
+            case .general: return "gearshape.fill"
+            case .character: return "sparkles"
+            case .pet: return "pawprint.fill"
+            case .connection: return "bolt.horizontal.circle.fill"
+            case .about: return "info.circle.fill"
+            }
+        }
+    }
+
+    struct PreviewAction: Identifiable, Equatable {
+        let id: String
+        let title: String
+        let clipName: String
+        var key: String { id }
+    }
+
+    @State private var tab: Tab = .character
     @State private var urlText: String = ""
     @State private var pwdText: String = ""
     @State private var testMessage: String = ""
     @State private var testOK: Bool = false
+    @State private var hoveredTab: Tab?
+    @State private var selectedActionKey: String = "idle"
+    @State private var previewToken: Int = 0
+    @State private var pendingSkinId: String?
 
-    private let bg = Color(red: 15/255, green: 23/255, blue: 38/255)
-    private let card = Color(red: 23/255, green: 34/255, blue: 53/255)
-    private let border = Color.white.opacity(0.09)
-    private let muted = Color(red: 142/255, green: 163/255, blue: 196/255)
-    private let accent = Color(red: 105/255, green: 200/255, blue: 255/255)
+    private let brown = Color(hex: "#6b5140")
+    private let brown2 = Color(hex: "#8f7560")
+    private let brown3 = Color(hex: "#b09982")
+    private let green = Color(hex: "#5fbf9c")
+    private let greenDark = Color(hex: "#3d9c7e")
+    private let leaf = Color(hex: "#7ac97f")
+    private let line = Color(hex: "#f0e5d2")
 
-    private var snap: SettingsSnapshot { app.settingsSnapshot }
+    init(app: PetController) {
+        self.app = app
+        self._store = ObservedObject(wrappedValue: app.settingsStore)
+    }
+
+    private var snap: SettingsSnapshot { store.snapshot }
 
     private var effectiveLabel: String {
         snap.skins.first(where: { $0.id == snap.effectiveSkinId })?.label ?? snap.effectiveSkinId
     }
 
+    private var activeSummary: String {
+        guard let first = snap.activeModels.first else { return "没有活跃对话" }
+        let name = first.label.isEmpty ? first.modelLabel : first.label
+        return first.count > 1 ? "\(name) 等 \(snap.activeModels.reduce(0) { $0 + $1.count }) 个会话" : name
+    }
+
+    private let sleepOptions: [Int] = [0, 1, 3, 5, 10, 15, 30]
+
     var body: some View {
-        ScrollView {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("OpenMoyu · 设置")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundColor(Color(red: 238/255, green: 244/255, blue: 255/255))
-                Text("当前形象：\(effectiveLabel)（\(snap.skinMode == "auto" ? "自动" : "固定")）")
-                    .font(.system(size: 12))
-                    .foregroundColor(muted)
-            }
-
-            section(title: "OpenCode 服务") {
-                VStack(alignment: .leading, spacing: 8) {
-                    Picker("", selection: Binding(
-                        get: { app.settingsSnapshot.connectionMode },
-                        set: { app.setConnectionMode($0) }
-                    )) {
-                        Text("本地 OpenCode（自动检测本机服务）").tag("local")
-                        Text("自定义 / 远程服务").tag("custom")
-                    }
-                    .pickerStyle(.radioGroup)
-                    .labelsHidden()
-
-                    if snap.connectionMode == "local" {
-                        Text(snap.localAvailable
-                             ? "已检测到本地服务：\(snap.localUrl)"
-                             : "未检测到本地 OpenCode 服务；请确认 OpenCode 正在运行，或改用自定义 / 远程服务。")
-                            .font(.system(size: 11))
-                            .foregroundColor(snap.localAvailable ? muted : Color(red: 248/255, green: 150/255, blue: 150/255))
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        Text("服务地址").font(.system(size: 11)).foregroundColor(muted)
-                        TextField("http://127.0.0.1:4096", text: $urlText)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 12))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 9).padding(.vertical, 7)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(Color(red: 15/255, green: 23/255, blue: 38/255)))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.14), lineWidth: 1))
-                        Text("服务密码").font(.system(size: 11)).foregroundColor(muted)
-                        SecureField("OPENCODE_SERVER_PASSWORD（没有可留空）", text: $pwdText)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 12))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 9).padding(.vertical, 7)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(Color(red: 15/255, green: 23/255, blue: 38/255)))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.14), lineWidth: 1))
-                    }
-
-                    HStack(spacing: 8) {
-                        if snap.connectionMode == "custom" {
-                            Button("保存并应用") {
-                                testMessage = ""
-                                app.applyCustomConnection(url: urlText, password: pwdText)
-                            }
-                        }
-                        Button("测试连接") {
-                            let mode = app.settingsSnapshot.connectionMode
-                            let url = urlText
-                            let pwd = pwdText
-                            testMessage = "测试中…"
-                            testOK = false
-                            Task { @MainActor in
-                                let msg = await app.testConnection(mode: mode, url: url, password: pwd)
-                                testMessage = msg
-                                testOK = msg.hasPrefix("连接成功")
-                            }
-                        }
-                    }
-                    if !testMessage.isEmpty {
-                        Text(testMessage)
-                            .font(.system(size: 11))
-                            .foregroundColor(testOK ? Color(red: 74/255, green: 222/255, blue: 128/255) : Color(red: 248/255, green: 113/255, blue: 113/255))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-
-            section(title: "形象模式") {
-                VStack(alignment: .leading, spacing: 8) {
-                    Picker("", selection: Binding(
-                        get: { app.settingsSnapshot.skinMode },
-                        set: { app.setSkinMode($0) }
-                    )) {
-                        Text("自动（跟随当前活跃模型）").tag("auto")
-                        Text("固定形象").tag("fixed")
-                    }
-                    .pickerStyle(.radioGroup)
-                    .labelsHidden()
-
-                    Picker("", selection: Binding(
-                        get: { app.settingsSnapshot.skinId },
-                        set: { app.setSkinId($0) }
-                    )) {
-                        ForEach(app.settingsSnapshot.skins) { s in
-                            Text("\(s.label)（\(s.modelLabel)）").tag(s.id)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .labelsHidden()
-                    .disabled(snap.skinMode != "fixed")
-
-                    Text(snap.skinMode == "fixed"
-                         ? "固定模式下，无论用什么模型，都一直显示上面选中的形象。"
-                         : "自动模式下，谁在干活就显示谁的拟人形象；多个模型同时活跃时跟随最近活跃的那个。")
-                        .font(.system(size: 11))
-                        .foregroundColor(muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
-            section(title: "当前活跃模型") {
-                let models = snap.activeModels
-                if models.isEmpty {
-                    pill("暂无活跃会话", muted: true)
-                } else {
-                    HStack(spacing: 6) {
-                        ForEach(Array(models.enumerated()), id: \.offset) { _, m in
-                            pill("\(m.label)（\(m.modelLabel.isEmpty ? m.model : m.modelLabel)）\(m.count > 1 ? " ×\(m.count)" : "")", muted: false)
-                        }
-                    }
-                }
-            }
-
-            section(title: "宠物大小") {
-                HStack(spacing: 12) {
-                    Slider(value: Binding(
-                        get: { app.settingsSnapshot.scale },
-                        set: { app.setScale($0) }
-                    ), in: 0.6...1.8, step: 0.05)
-                    .accentColor(accent)
-                    Text("\(Int((snap.scale * 100).rounded()))%")
-                        .font(.system(size: 13).monospacedDigit())
-                        .foregroundColor(accent)
-                        .frame(width: 46, alignment: .trailing)
-                }
-                HStack {
-                    Text("小").font(.system(size: 10)).foregroundColor(muted)
-                    Spacer()
-                    Text("标准").font(.system(size: 10)).foregroundColor(muted)
-                    Spacer()
-                    Text("大").font(.system(size: 10)).foregroundColor(muted)
-                }
-                .padding(.trailing, 56)
-            }
-
-            section(title: "气泡透明度") {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 12) {
-                        Slider(value: Binding(
-                            get: { app.settingsSnapshot.bubbleOpacity },
-                            set: { app.setBubbleOpacity($0) }
-                        ), in: 0.3...1.0, step: 0.05)
-                        .accentColor(accent)
-                        Text("\(Int((snap.bubbleOpacity * 100).rounded()))%")
-                            .font(.system(size: 13).monospacedDigit())
-                            .foregroundColor(accent)
-                            .frame(width: 46, alignment: .trailing)
-                    }
-                    Text("只调整气泡底色和尾巴内部的透明程度，文字和描边保持清晰。")
-                        .font(.system(size: 11))
-                        .foregroundColor(muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
-            section(title: "空闲休眠") {
-                VStack(alignment: .leading, spacing: 8) {
-                    Picker("", selection: Binding(
-                        get: { app.settingsSnapshot.idleSleepMinutes },
-                        set: { app.setIdleSleepMinutes($0) }
-                    )) {
-                        Text("关闭").tag(0)
-                        Text("1 分钟").tag(1)
-                        Text("3 分钟").tag(3)
-                        Text("5 分钟").tag(5)
-                        Text("10 分钟").tag(10)
-                        Text("15 分钟").tag(15)
-                        Text("30 分钟").tag(30)
-                    }
-                    .pickerStyle(.menu)
-                    .labelsHidden()
-                    Text("空闲超过设定时间后桌宠会暂时退场休眠，OpenCode 再次活跃时自动重新进入。")
-                        .font(.system(size: 11))
-                        .foregroundColor(muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
-            Text("素材署名与许可：角色立绘来自 crosspet（CC BY-NC-SA 4.0），动作来自 aboutme-pets，DeepSeek 蓝毛小女仆动画来自 dsh-pet。仅限个人与非商业使用，公开分享须保留署名并采用相同许可。")
-                .font(.system(size: 10.5))
-                .foregroundColor(Color(red: 127/255, green: 146/255, blue: 174/255))
-                .fixedSize(horizontal: false, vertical: true)
-
-            Spacer(minLength: 0)
-
-            HStack {
-                Spacer()
-                Button("关闭") {
-                    NSApp.keyWindow?.close()
-                }
-                .keyboardShortcut(.cancelAction)
-            }
+        HStack(spacing: 0) {
+            sidebar
+            detailPane
         }
-        .padding(18)
-        }
-        .frame(width: 430, height: 760, alignment: .topLeading)
-        .background(bg)
-        .preferredColorScheme(.dark)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .preferredColorScheme(.light)
         .onAppear {
             urlText = app.settingsSnapshot.customUrl
             pwdText = app.settingsSnapshot.customPassword
         }
     }
 
+    // MARK: - 左侧导航
+
+    private var sidebar: some View {
+        let palette = skinPalette(snap.effectiveSkinId)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                ZStack {
+                    Circle().fill(palette.bg)
+                    if let img = app.avatarImage(for: snap.effectiveSkinId) {
+                        Image(nsImage: img)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFill()
+                            .frame(width: 46, height: 46)
+                            .scaleEffect(1.22, anchor: UnitPoint(x: 0.48, y: 0.72))
+                            .frame(width: 46, height: 46)
+                            .clipped()
+                    }
+                }
+                .frame(width: 46, height: 46)
+                .clipShape(Circle())
+                .overlay(Circle().strokeBorder(Color.white, lineWidth: 2.5))
+                .overlay(Circle().strokeBorder(leaf, lineWidth: 1.5).padding(-2))
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("OpenMoyu").font(.system(size: 16, weight: .heavy)).foregroundColor(brown)
+                    Text("设置 · \(effectiveLabel)").font(.system(size: 10.5, weight: .semibold)).foregroundColor(brown2).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 18)
+            .padding(.bottom, 16)
+
+            VStack(spacing: 5) {
+                ForEach(Tab.allCases) { item in
+                    sidebarButton(item)
+                }
+            }
+            .padding(.horizontal, 10)
+
+            Spacer(minLength: 0)
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 5) {
+                    Circle().fill(snap.activeModels.isEmpty ? brown3 : green).frame(width: 6, height: 6)
+                    Text("当前活跃").font(.system(size: 10.5, weight: .bold)).foregroundColor(brown2)
+                    Spacer(minLength: 0)
+                }
+                Text(activeSummary)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(brown)
+                    .lineLimit(1)
+                Text("v0.2.0 · 仅限个人非商业使用")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundColor(brown3)
+                    .padding(.top, 4)
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 16)
+        }
+        .frame(width: 198)
+        .background(
+            LinearGradient(colors: [Color(hex: "#e6f5ec"), Color(hex: "#f3f4e0")], startPoint: .top, endPoint: .bottom)
+        )
+        .overlay(alignment: .trailing) {
+            Rectangle().fill(brown2.opacity(0.16)).frame(width: 1.5).padding(.vertical, 14)
+        }
+    }
+
+    private func sidebarButton(_ item: Tab) -> some View {
+        let selected = tab == item
+        let hovered = hoveredTab == item
+        return Button {
+            tab = item
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: item.icon)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(selected ? greenDark : brown2)
+                    .frame(width: 18)
+                Text(item.title)
+                    .font(.system(size: 13, weight: selected ? .heavy : .semibold))
+                    .foregroundColor(selected ? brown : brown2)
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "leaf.fill")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(leaf)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(selected ? Color(hex: "#f5fcf6") : (hovered ? Color.white.opacity(0.45) : Color.clear))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(selected ? Color(hex: "#a7d9ac") : Color.clear, lineWidth: 1.5)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            hoveredTab = inside ? item : (hoveredTab == item ? nil : hoveredTab)
+        }
+    }
+
+    // MARK: - 右侧内容
+
+    private var detailPane: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "leaf.fill")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(leaf)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tab.title).font(.system(size: 20, weight: .heavy)).foregroundColor(brown)
+                    Text(tab.subtitle).font(.system(size: 11.5, weight: .semibold)).foregroundColor(brown2)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 16)
+            .padding(.bottom, 12)
+
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 12) {
+                    detailContent
+                }
+                .padding(.horizontal, 24)
+                .padding(.bottom, 20)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(
+            LinearGradient(colors: [Color(hex: "#fdf7ea"), Color(hex: "#fffdf7")], startPoint: .top, endPoint: .bottom)
+        )
+    }
+
     @ViewBuilder
-    private func section<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
+    private var detailContent: some View {
+        switch tab {
+        case .general:
+            generalPane
+        case .character:
+            characterPane
+        case .pet:
+            petPane
+        case .connection:
+            connectionPane
+        case .about:
+            aboutPane
+        }
+    }
+
+    // MARK: 常规
+
+    @ViewBuilder
+    private var generalPane: some View {
+        card(title: "启动与窗口") {
+            VStack(spacing: 0) {
+                settingRow("窗口置顶", detail: "桌宠始终浮在其他窗口上面") {
+                    Toggle("", isOn: Binding(
+                        get: { snap.alwaysOnTop },
+                        set: { app.setAlwaysOnTop($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(green)
+                    .controlSize(.small)
+                }
+                rowDivider
+                settingRow("开机自动启动", detail: "登录 macOS 后自动在后台待命") {
+                    Toggle("", isOn: Binding(
+                        get: { snap.loginAtStartup },
+                        set: { app.setLoginAtStartup($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(green)
+                    .controlSize(.small)
+                }
+                rowDivider
+                settingRow("桌宠位置", detail: "把桌宠挪回屏幕右下角") {
+                    softButton("回到默认位置") { app.resetPosition() }
+                }
+            }
+        }
+
+        card(title: "维护") {
+            VStack(spacing: 0) {
+                settingRow("刷新状态", detail: "立刻重新拉取一次 OpenCode 会话与权限状态") {
+                    softButton("立即刷新状态") { app.refreshNowAction() }
+                }
+                if !snap.tokenHubUrl.isEmpty {
+                    rowDivider
+                    settingRow("Token Hub 看板", detail: snap.tokenHubUrl) {
+                        softButton("打开看板") { app.openTokenHubAction() }
+                    }
+                }
+                rowDivider
+                settingRow("退出 OpenMoyu", detail: "关闭桌宠与菜单栏图标") {
+                    dangerButton("退出") { app.quitAction() }
+                }
+            }
+        }
+    }
+
+    // MARK: 角色（预览 + 选择 + 动作预览）
+
+    @ViewBuilder
+    private var characterPane: some View {
+        let skin = pendingSkinId ?? snap.effectiveSkinId
+        let previewLabel = snap.skins.first(where: { $0.id == skin })?.label ?? skin
+        let actions = previewActions(for: skin)
+        let currentAction = actions.first(where: { $0.key == selectedActionKey }) ?? actions.first
+        let pendingLabel = pendingSkinId.flatMap { id in snap.skins.first(where: { $0.id == id })?.label }
+        let pendingAlreadyApplied = pendingSkinId != nil && snap.skinMode == "fixed" && snap.skinId == pendingSkinId
+
+        card(title: "选择角色", note: snap.skinMode == "auto" ? "跟随活跃模型" : "固定形象") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    choiceButton("跟随活跃模型（自动）", selected: snap.skinMode == "auto", fullWidth: true) {
+                        pendingSkinId = nil
+                        app.setSkinMode("auto")
+                    }
+                    choiceButton("固定一个角色", selected: snap.skinMode == "fixed", fullWidth: true) {
+                        pendingSkinId = nil
+                        app.setSkinMode("fixed")
+                    }
+                }
+                Text(pendingSkinId != nil
+                     ? "已选中「\(pendingLabel ?? "")」，点右下角按钮才会真正切换。"
+                     : (snap.skinMode == "fixed"
+                        ? "点下面的角色卡片先看她的动作；确认后点右下角按钮才会换成她。"
+                        : "谁在干活就显示谁的拟人形象；点下面的角色卡片可以预览，确认后再固定。"))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(brown2)
+
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
+                    ForEach(snap.skins) { s in
+                        characterCard(s)
+                    }
+                }
+
+                if pendingSkinId != nil {
+                    HStack {
+                        Spacer(minLength: 0)
+                        if pendingAlreadyApplied {
+                            Text("当前使用中")
+                                .font(.system(size: 11.5, weight: .heavy))
+                                .foregroundColor(Color(hex: "#3d8a63"))
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(Color(hex: "#e3f5e6")))
+                        } else {
+                            primaryButton("切换为「\(pendingLabel ?? "")」") {
+                                applyPendingSkin()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        card(title: "动作预览", note: "点动作切换 · 点画面重播") {
+            HStack(alignment: .top, spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(LinearGradient(colors: [Color(hex: "#e8f7ff"), Color(hex: "#e9f7ee")], startPoint: .top, endPoint: .bottom))
+                    Ellipse()
+                        .fill(Color(hex: "#bfe4b7").opacity(0.85))
+                        .frame(width: 320, height: 78)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                    if let action = currentAction, let clip = clipInfo(skinId: skin, clipName: action.clipName) {
+                        ActionPreviewPlayer(url: clip.url, alphaURL: clip.alphaURL, loop: true, crop: clip.crop, token: previewToken)
+                            .frame(width: 320, height: 180)
+                    } else {
+                        Text("这个角色还没有可预览的动作")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(brown2)
+                    }
+                }
+                .frame(width: 320, height: 180)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white, lineWidth: 2))
+                .overlay(alignment: .bottomTrailing) {
+                    Text("点击重播")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundColor(brown2)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.white.opacity(0.82)))
+                        .padding(8)
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .onTapGesture { previewToken += 1 }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("\(previewLabel) 的动作")
+                        .font(.system(size: 11.5, weight: .heavy))
+                        .foregroundColor(brown)
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 3), spacing: 5) {
+                        ForEach(actions) { action in
+                            let selected = currentAction?.id == action.id
+                            Button {
+                                selectedActionKey = action.key
+                                previewToken += 1
+                            } label: {
+                                Text(action.title)
+                                    .font(.system(size: 10.5, weight: selected ? .heavy : .semibold))
+                                    .foregroundColor(selected ? Color(hex: "#3d8a63") : brown2)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                                    .padding(.horizontal, 4)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                            .fill(selected ? Color(hex: "#eaf7ee") : Color(hex: "#fffefb"))
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                            .strokeBorder(selected ? Color(hex: "#7ac97f") : line, lineWidth: selected ? 2 : 1.5)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private func characterCard(_ s: SkinOption) -> some View {
+        let palette = skinPalette(s.id)
+        let isFixedSelected = snap.skinMode == "fixed" && snap.skinId == s.id
+        let isAutoCurrent = snap.skinMode == "auto" && snap.effectiveSkinId == s.id
+        let isPending = pendingSkinId == s.id
+        let highlighted = isFixedSelected || isAutoCurrent || isPending
+        return Button {
+            if snap.skinMode == "fixed" && snap.skinId == s.id {
+                pendingSkinId = nil
+                return
+            }
+            pendingSkinId = s.id
+            let actions = previewActions(for: s.id)
+            if !actions.contains(where: { $0.key == selectedActionKey }) {
+                selectedActionKey = "idle"
+            }
+            previewToken += 1
+        } label: {
+            VStack(spacing: 6) {
+                ZStack(alignment: .topTrailing) {
+                    ZStack {
+                        Circle().fill(palette.bg)
+                        if let img = app.avatarImage(for: s.id) {
+                            Image(nsImage: img)
+                                .resizable()
+                                .interpolation(.high)
+                                .scaledToFill()
+                                .frame(width: 66, height: 66)
+                                .scaleEffect(1.22, anchor: UnitPoint(x: 0.48, y: 0.72))
+                                .frame(width: 66, height: 66)
+                                .clipped()
+                        }
+                    }
+                    .frame(width: 66, height: 66)
+                    .clipShape(Circle())
+                    .overlay(Circle().strokeBorder(Color.white, lineWidth: 3))
+                    .overlay(Circle().strokeBorder(palette.ring, lineWidth: 2).padding(-2))
+
+                    if isFixedSelected {
+                        ZStack {
+                            Circle().fill(green).frame(width: 20, height: 20)
+                            Circle().strokeBorder(Color.white, lineWidth: 2).frame(width: 20, height: 20)
+                            Image(systemName: "checkmark").font(.system(size: 9, weight: .black)).foregroundColor(.white)
+                        }
+                        .offset(x: 2, y: -2)
+                    }
+                }
+
+                Text(s.label)
+                    .font(.system(size: 12.5, weight: .heavy))
+                    .foregroundColor(brown)
+                    .lineLimit(1)
+
+                HStack(spacing: 3) {
+                    Text(s.modelLabel)
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundColor(Color(hex: "#8a6410"))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(Color(hex: "#ffe9a8")))
+                        .overlay(Capsule().stroke(Color.white, lineWidth: 1.2))
+                    if isPending {
+                        Text("待切换")
+                            .font(.system(size: 8.5, weight: .heavy))
+                            .foregroundColor(Color(hex: "#8a6410"))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(Color(hex: "#ffe9a8")))
+                            .overlay(Capsule().stroke(Color.white, lineWidth: 1.2))
+                    } else if isFixedSelected {
+                        Text("使用中")
+                            .font(.system(size: 8.5, weight: .heavy))
+                            .foregroundColor(Color(hex: "#3d8a63"))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(Color(hex: "#dff3e1")))
+                            .overlay(Capsule().stroke(Color.white, lineWidth: 1.2))
+                    } else if isAutoCurrent {
+                        Text("活跃中")
+                            .font(.system(size: 8.5, weight: .heavy))
+                            .foregroundColor(Color(hex: "#2c7fa3"))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(Color(hex: "#d8f0fb")))
+                            .overlay(Capsule().stroke(Color.white, lineWidth: 1.2))
+                    }
+                }
+                .fixedSize(horizontal: true, vertical: false)
+            }
+            .padding(.vertical, 7)
+            .padding(.horizontal, 4)
+            .frame(maxWidth: .infinity)
+            .background(
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .fill(highlighted ? Color(hex: "#f2fbf4") : Color(hex: "#fffefb"))
+                    .shadow(color: Color(hex: highlighted ? "#7ac97f" : "#8f7560").opacity(highlighted ? 0.24 : 0.10), radius: 0, x: 0, y: 2)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .strokeBorder(highlighted ? Color(hex: "#7ac97f") : line, lineWidth: highlighted ? 2.5 : 2)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func applyPendingSkin() {
+        guard let id = pendingSkinId else { return }
+        app.selectSkin(id)
+        pendingSkinId = nil
+        let actions = previewActions(for: id)
+        if !actions.contains(where: { $0.key == selectedActionKey }) {
+            selectedActionKey = "idle"
+        }
+        previewToken += 1
+    }
+
+    private func previewActions(for skinId: String) -> [PreviewAction] {
+        guard let def = app.manifest.skins[skinId] else { return [] }
+        var list: [PreviewAction] = []
+        func add(_ key: String, _ title: String, _ clip: String?) {
+            guard let name = clip, let rel = def.files[name], app.mediaURL(rel) != nil else { return }
+            list.append(PreviewAction(id: key, title: title, clipName: name))
+        }
+        let c = def.clips
+        add("idle", "待机", c.idle)
+        add("thinking", "思考", c.thinking)
+        add("working", "干活", c.working)
+        add("workingEdit", "写东西", c.workingEdit)
+        add("workingSearch", "搜资料", c.workingSearch)
+        add("result", "整理", c.result)
+        add("waiting", "等你", c.waiting)
+        add("success", "完成", c.success)
+        add("error", "出错", c.error)
+        add("drag", "被拖拽", c.drag)
+        add("sleep", "睡觉", c.sleep)
+        for (index, name) in def.clicks.enumerated() where def.files[name] != nil {
+            let title: String
+            if let dash = name.range(of: "-", options: .backwards) {
+                let tail = String(name[dash.upperBound...])
+                title = tail.isEmpty ? "点击 \(index + 1)" : tail
+            } else {
+                title = "点击 \(index + 1)"
+            }
+            list.append(PreviewAction(id: "click-\(index)", title: title, clipName: name))
+        }
+        return list
+    }
+
+    private func clipInfo(skinId: String, clipName: String) -> (url: URL, alphaURL: URL?, crop: CGRect?)? {
+        guard let def = app.manifest.skins[skinId] else { return nil }
+        guard let rel = def.files[clipName], let url = app.mediaURL(rel) else { return nil }
+        var alphaURL: URL?
+        if let arel = def.alphaFiles?[clipName] {
+            alphaURL = app.mediaURL(arel)
+        }
+        var crop: CGRect?
+        if let arr = def.crops?[clipName], arr.count == 4 {
+            crop = CGRect(x: arr[0], y: arr[1], width: arr[2], height: arr[3])
+        }
+        return (url, alphaURL, crop)
+    }
+
+    // MARK: 桌宠设置
+
+    @ViewBuilder
+    private var petPane: some View {
+        card(title: "桌宠大小") {
+            VStack(spacing: 8) {
+                HStack(spacing: 12) {
+                    Slider(value: Binding(
+                        get: { snap.scale },
+                        set: { app.setScale($0) }
+                    ), in: 0.6...1.8, step: 0.05)
+                    .tint(green)
+                    Text("\(Int((snap.scale * 100).rounded()))%")
+                        .font(.system(size: 13, weight: .heavy).monospacedDigit())
+                        .foregroundColor(greenDark)
+                        .frame(width: 48, alignment: .trailing)
+                }
+                HStack {
+                    Text("小").font(.system(size: 10, weight: .semibold)).foregroundColor(brown3)
+                    Spacer()
+                    Text("标准").font(.system(size: 10, weight: .semibold)).foregroundColor(brown3)
+                    Spacer()
+                    Text("大").font(.system(size: 10, weight: .semibold)).foregroundColor(brown3)
+                }
+                .padding(.trailing, 60)
+            }
+        }
+
+        card(title: "气泡透明度", note: "\(Int((snap.bubbleOpacity * 100).rounded()))%") {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 12) {
+                    Slider(value: Binding(
+                        get: { snap.bubbleOpacity },
+                        set: { app.setBubbleOpacity($0) }
+                    ), in: 0.3...1.0, step: 0.05)
+                    .tint(green)
+                    Text("\(Int((snap.bubbleOpacity * 100).rounded()))%")
+                        .font(.system(size: 13, weight: .heavy).monospacedDigit())
+                        .foregroundColor(greenDark)
+                        .frame(width: 48, alignment: .trailing)
+                }
+                Text("只调整气泡底色和尾巴内部的透明程度，文字与描边保持清晰。")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(brown2)
+            }
+        }
+
+        card(title: "空闲休眠", note: snap.idleSleepMinutes == 0 ? "关闭" : "\(snap.idleSleepMinutes) 分钟") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    ForEach(sleepOptions, id: \.self) { mins in
+                        let selected = snap.idleSleepMinutes == mins
+                        Button {
+                            app.setIdleSleepMinutes(mins)
+                        } label: {
+                            Text(mins == 0 ? "关闭" : "\(mins) 分钟")
+                                .font(.system(size: 11.5, weight: selected ? .heavy : .semibold))
+                                .foregroundColor(selected ? Color(hex: "#3d8a63") : brown2)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(selected ? Color(hex: "#eaf7ee") : Color(hex: "#fffefb"))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(selected ? Color(hex: "#7ac97f") : line, lineWidth: selected ? 2 : 1.5)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                Text("空闲超过设定时间后桌宠会暂时退场休眠，OpenCode 再次活跃时自动重新进入。")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(brown2)
+            }
+        }
+
+        card(title: "显示与位置") {
+            settingRow("桌宠位置", detail: "把桌宠挪回屏幕右下角") {
+                softButton("回到默认位置") { app.resetPosition() }
+            }
+        }
+    }
+
+    // MARK: OpenCode 服务
+
+    @ViewBuilder
+    private var connectionPane: some View {
+        card(title: "连接方式", note: snap.connectionMode == "local" ? "本地" : "远程") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    choiceButton("本地 OpenCode（自动检测）", selected: snap.connectionMode == "local", fullWidth: true) {
+                        app.setConnectionMode("local")
+                    }
+                    choiceButton("自定义 / 远程服务", selected: snap.connectionMode == "custom", fullWidth: true) {
+                        app.setConnectionMode("custom")
+                    }
+                }
+
+                if snap.connectionMode == "local" {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: snap.localAvailable ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(snap.localAvailable ? greenDark : Color(hex: "#c56a58"))
+                        Text(snap.localAvailable
+                             ? "已检测到本地服务：\(snap.localUrl)"
+                             : "未检测到本地 OpenCode 服务；请确认 OpenCode 正在运行，或改用自定义 / 远程服务。")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(snap.localAvailable ? brown2 : Color(hex: "#c56a58"))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 5) {
+                        fieldLabel("服务地址")
+                        acTextField("http://127.0.0.1:4096", text: $urlText)
+                    }
+                    VStack(alignment: .leading, spacing: 5) {
+                        fieldLabel("服务密码")
+                        acSecureField("OPENCODE_SERVER_PASSWORD（没有可留空）", text: $pwdText)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    if snap.connectionMode == "custom" {
+                        primaryButton("保存并应用") {
+                            testMessage = ""
+                            app.applyCustomConnection(url: urlText, password: pwdText)
+                        }
+                    }
+                    softButton("测试连接") {
+                        let mode = snap.connectionMode
+                        let url = urlText
+                        let pwd = pwdText
+                        testMessage = "测试中…"
+                        testOK = false
+                        Task { @MainActor in
+                            let msg = await app.testConnection(mode: mode, url: url, password: pwd)
+                            testMessage = msg
+                            testOK = msg.hasPrefix("连接成功")
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+
+                if !testMessage.isEmpty {
+                    Text(testMessage)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(testOK ? greenDark : Color(hex: "#c56a58"))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+
+        card(title: "当前活跃模型", note: snap.activeModels.isEmpty ? "" : "\(snap.activeModels.reduce(0) { $0 + $1.count }) 个会话") {
+            let models = snap.activeModels
+            if models.isEmpty {
+                pill("暂无活跃会话", muted: true)
+            } else {
+                HStack(spacing: 6) {
+                    ForEach(Array(models.enumerated()), id: \.offset) { _, m in
+                        pill("\(m.label)（\(m.modelLabel.isEmpty ? m.model : m.modelLabel)）\(m.count > 1 ? " ×\(m.count)" : "")", muted: false)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: 关于
+
+    @ViewBuilder
+    private var aboutPane: some View {
+        let palette = skinPalette(snap.effectiveSkinId)
+        card(title: "OpenMoyu") {
+            HStack(alignment: .center, spacing: 16) {
+                ZStack {
+                    Circle().fill(palette.bg)
+                    if let img = app.avatarImage(for: snap.effectiveSkinId) {
+                        Image(nsImage: img)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFill()
+                            .frame(width: 92, height: 92)
+                            .scaleEffect(1.22, anchor: UnitPoint(x: 0.48, y: 0.72))
+                            .frame(width: 92, height: 92)
+                            .clipped()
+                    }
+                }
+                .frame(width: 92, height: 92)
+                .clipShape(Circle())
+                .overlay(Circle().strokeBorder(Color.white, lineWidth: 3))
+                .overlay(Circle().strokeBorder(leaf, lineWidth: 2).padding(-2))
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("你的 AI 娘桌面摸鱼伴侣")
+                        .font(.system(size: 16, weight: .heavy))
+                        .foregroundColor(brown)
+                    Text("版本 0.2.0 · 桌面宠物 + 菜单栏状态")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(brown2)
+                    HStack(spacing: 6) {
+                        pill("当前形象：\(effectiveLabel)", muted: false)
+                        pill(snap.skinMode == "auto" ? "自动跟随" : "固定形象", muted: false)
+                        pill(activeSummary, muted: snap.activeModels.isEmpty)
+                    }
+                    .padding(.top, 2)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 4)
+        }
+
+        card(title: "素材署名与许可") {
+            Text("界面与程序逻辑为本项目自研。角色立绘来自 crosspet（CC BY-NC-SA 4.0），动作素材来自 aboutme-pets，DeepSeek 蓝毛小女仆动画来自 dsh-pet / DeepWhale-Desktop。\n仅限个人与非商业使用；公开分享须保留署名并采用相同许可（CC BY-NC-SA 4.0）。角色是各模型品牌的同人拟人，非官方合作。")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundColor(brown2)
+                .lineSpacing(4)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    // MARK: - 通用组件
+
+    private func card<Content: View>(title: String, note: String = "", @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(Color(red: 207/255, green: 227/255, blue: 255/255))
+            HStack(spacing: 6) {
+                Image(systemName: "leaf.fill").font(.system(size: 11, weight: .bold)).foregroundColor(leaf)
+                Text(title).font(.system(size: 13.5, weight: .heavy)).foregroundColor(brown)
+                Spacer(minLength: 0)
+                if !note.isEmpty {
+                    Text(note)
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundColor(Color(hex: "#3d8a63"))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color(hex: "#e3f5e6")))
+                        .overlay(Capsule().stroke(Color.white, lineWidth: 1.5))
+                }
+            }
             content()
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(card)
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(border, lineWidth: 1))
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color(hex: "#fffdf7"))
+                .shadow(color: brown2.opacity(0.14), radius: 0, x: 0, y: 3)
         )
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.white, lineWidth: 2.5))
+        .overlay(RoundedRectangle(cornerRadius: 19.5, style: .continuous).strokeBorder(brown2.opacity(0.14), lineWidth: 1.5).padding(-2))
+    }
+
+    private func settingRow<Content: View>(_ title: String, detail: String, @ViewBuilder trailing: () -> Content) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 12.5, weight: .bold)).foregroundColor(brown)
+                Text(detail).font(.system(size: 10.5, weight: .semibold)).foregroundColor(brown2).lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            trailing()
+        }
+        .padding(.vertical, 9)
+    }
+
+    private var rowDivider: some View {
+        Rectangle().fill(Color(hex: "#efe5d3")).frame(height: 1.5)
+    }
+
+    private func fieldLabel(_ text: String) -> some View {
+        Text(text).font(.system(size: 11, weight: .bold)).foregroundColor(brown2)
+    }
+
+    private func acTextField(_ placeholder: String, text: Binding<String>) -> some View {
+        TextField(placeholder, text: text)
+            .textFieldStyle(.plain)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundColor(brown)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color(hex: "#fffefb")))
+            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(line, lineWidth: 2))
+    }
+
+    private func acSecureField(_ placeholder: String, text: Binding<String>) -> some View {
+        SecureField(placeholder, text: text)
+            .textFieldStyle(.plain)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundColor(brown)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color(hex: "#fffefb")))
+            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(line, lineWidth: 2))
+    }
+
+    private func choiceButton(_ title: String, selected: Bool, fullWidth: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                ZStack {
+                    Circle().strokeBorder(selected ? green : Color(hex: "#d8c9b4"), lineWidth: 2).frame(width: 13, height: 13)
+                    if selected {
+                        Circle().fill(green).frame(width: 13, height: 13)
+                        Circle().fill(Color.white).frame(width: 5, height: 5)
+                    }
+                }
+                Text(title)
+                    .font(.system(size: 12, weight: selected ? .heavy : .semibold))
+                    .foregroundColor(selected ? brown : brown2)
+                    .lineLimit(1)
+                if fullWidth { Spacer(minLength: 0) }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: fullWidth ? .infinity : nil, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(selected ? Color(hex: "#eef9f1") : Color(hex: "#fffefb"))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(selected ? Color(hex: "#7ac97f") : line, lineWidth: selected ? 2 : 1.5)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func primaryButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .heavy))
+                .foregroundColor(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(LinearGradient(colors: [Color(hex: "#86dcbb"), Color(hex: "#58c0a0")], startPoint: .top, endPoint: .bottom))
+                        .shadow(color: Color(hex: "#3a9577"), radius: 0, x: 0, y: 2)
+                )
+                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Color.white, lineWidth: 2))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func softButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .bold))
+                .foregroundColor(brown2)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color(hex: "#fbf3e4")))
+                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Color.white, lineWidth: 2))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(line, lineWidth: 1.5).padding(-0.5))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func dangerButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .bold))
+                .foregroundColor(Color(hex: "#b25a48"))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color(hex: "#fff0ea")))
+                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Color(hex: "#f2b6a4"), lineWidth: 1.5))
+        }
+        .buttonStyle(.plain)
     }
 
     private func pill(_ text: String, muted isMuted: Bool) -> some View {
         Text(text)
-            .font(.system(size: 11))
-            .foregroundColor(isMuted ? muted : Color(red: 168/255, green: 220/255, blue: 255/255))
+            .font(.system(size: 11, weight: .bold))
+            .foregroundColor(isMuted ? brown3 : Color(hex: "#3d8a63"))
             .padding(.horizontal, 9)
             .padding(.vertical, 4)
-            .background(
-                Capsule().fill(isMuted ? Color.white.opacity(0.06) : Color(red: 105/255, green: 200/255, blue: 255/255).opacity(0.15))
-            )
-            .overlay(
-                Capsule().stroke(isMuted ? Color.white.opacity(0.1) : Color(red: 105/255, green: 200/255, blue: 255/255).opacity(0.25), lineWidth: 1)
-            )
+            .background(Capsule().fill(isMuted ? Color(hex: "#f4efe4") : Color(hex: "#e3f5e6")))
+            .overlay(Capsule().stroke(isMuted ? Color(hex: "#ece3d3") : Color.white, lineWidth: 1.5))
+    }
+
+    private func skinPalette(_ id: String) -> (bg: Color, ring: Color) {
+        switch id {
+        case "claude": return (Color(hex: "#fff0e4"), Color(hex: "#ffa47c"))
+        case "gpt": return (Color(hex: "#e2faf2"), Color(hex: "#6fd0b0"))
+        case "gemini": return (Color(hex: "#f0eaff"), Color(hex: "#b39fe8"))
+        default: return (Color(hex: "#e3f6fd"), Color(hex: "#7ac7e0"))
+        }
     }
 }

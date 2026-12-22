@@ -56,7 +56,7 @@ private func skinPalette(_ id: String) -> SkinPalette {
 
 // MARK: - 工具视图
 
-private struct DashedDivider: View {
+struct DashedDivider: View {
     var color: Color = Color(hex: "#c6dfc6")
     var body: some View {
         GeometryReader { geo in
@@ -291,7 +291,7 @@ struct MenuPanelView: View {
                         .overlay(Capsule().strokeBorder(Color(hex: "#e8d9c0"), lineWidth: 2))
                         .shadow(color: Color(hex: "#5a4632").opacity(0.2), radius: 8, x: 0, y: 4)
                         .padding(.horizontal, 24)
-                        .offset(y: -66)
+                        .offset(y: -14)
                         .transition(.opacity)
                 }
             }
@@ -316,7 +316,6 @@ struct MenuPanelView: View {
         VStack(spacing: 0) {
             heroView
             bodySection
-            footerView
         }
     }
 
@@ -366,16 +365,16 @@ struct MenuPanelView: View {
                 colors: [Color(hex: "#d5f2e4"), Color(hex: "#eaf7e6"), Color(hex: "#fdf7ea")],
                 startPoint: .top, endPoint: .bottom
             )
-            Text("🌿").font(.system(size: 13)).rotationEffect(.degrees(14)).opacity(0.8).offset(x: 346, y: 12)
             Text("🍃").font(.system(size: 11)).rotationEffect(.degrees(-16)).opacity(0.55).offset(x: 10, y: 92)
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
                     portraitView(skin: heroSkin, palette: palette)
                     VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 7) {
-                            Text("OpenMoyu")
-                                .font(.system(size: 17, weight: .heavy))
-                                .foregroundColor(AC.brown)
+                        Text("OpenMoyu")
+                            .font(.system(size: 17, weight: .heavy))
+                            .foregroundColor(AC.brown)
+                            .lineLimit(1)
+                        HStack(spacing: 5) {
                             Text(label)
                                 .font(.system(size: 9.5, weight: .bold))
                                 .foregroundColor(Color(hex: "#8a6410"))
@@ -384,22 +383,29 @@ struct MenuPanelView: View {
                                 .padding(.vertical, 2)
                                 .background(Capsule().fill(Color(hex: "#ffe9a8")))
                                 .overlay(Capsule().stroke(Color.white, lineWidth: 1.5))
-                            Spacer(minLength: 0)
-                            statusPill(sum)
+                            Text("· 无人岛日报")
+                                .font(.system(size: 10, weight: .bold))
+                                .tracking(0.3)
+                                .foregroundColor(Color(hex: "#4f9b84"))
+                                .lineLimit(1)
                         }
-                        Text("无人岛 · AI 娘工作日报")
-                            .font(.system(size: 10, weight: .bold))
-                            .tracking(0.4)
-                            .foregroundColor(Color(hex: "#4f9b84"))
+                    }
+                    Spacer(minLength: 4)
+                    HStack(spacing: 6) {
+                        miniButton(systemName: "arrow.up.right", on: false, tint: Color(hex: "#3d8a63"), help: "打开 OpenCode") {
+                            app.openOpenCode()
+                        }
+                        miniButton(systemName: "eye.fill", on: app.settingsSnapshot.petVisible, tint: Color(hex: "#9a8169"), help: app.settingsSnapshot.petVisible ? "隐藏桌面宠物" : "显示桌面宠物") {
+                            app.togglePetVisibleAction()
+                            showToast(app.settingsSnapshot.petVisible ? "已隐藏桌面宠物" : "已显示桌面宠物")
+                        }
+                        miniButton(systemName: "gearshape.fill", on: false, tint: Color(hex: "#9a8169"), help: "设置") {
+                            app.openSettingsWindow()
+                        }
                     }
                 }
                 HStack(spacing: 7) {
-                    Text(label)
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(LinearGradient(colors: [Color(hex: "#7ac97f"), Color(hex: "#5fbf9c")], startPoint: .top, endPoint: .bottom)))
+                    statusPill(sum)
                     Text(sum.quote)
                         .font(.system(size: 11, weight: .bold))
                         .foregroundColor(AC.brown)
@@ -467,11 +473,31 @@ struct MenuPanelView: View {
         .overlay(Capsule().strokeBorder(sum.border, lineWidth: 1.5))
     }
 
+    private func miniButton(systemName: String, on: Bool, tint: Color, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 11.5, weight: .bold))
+                .foregroundColor(on ? .white : tint)
+                .frame(width: 28, height: 28)
+                .background(
+                    Circle()
+                        .fill(on
+                              ? AnyShapeStyle(LinearGradient(colors: [Color(hex: "#84dab9"), Color(hex: "#56be9f")], startPoint: .top, endPoint: .bottom))
+                              : AnyShapeStyle(Color(hex: "#fffdf6").opacity(0.82)))
+                        .shadow(color: on ? Color(hex: "#3a9577") : Color(hex: "#e2d4bc"), radius: 0, x: 0, y: 2)
+                )
+                .overlay(Circle().strokeBorder(Color.white, lineWidth: 2))
+                .overlay(Circle().strokeBorder(AC.brown2.opacity(on ? 0 : 0.12), lineWidth: 1).padding(-1))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
     // MARK: 主体滚动区
 
     private var maxBodyHeight: CGFloat {
         let screenH = NSScreen.main?.visibleFrame.height ?? 900
-        return max(200, screenH - 246)
+        return max(200, screenH - 196)
     }
 
     private var bodySection: some View {
@@ -496,6 +522,7 @@ struct MenuPanelView: View {
         .onPreferenceChange(BodyHeightKey.self) { h in
             if abs(h - bodyContentHeight) > 0.5 { bodyContentHeight = h }
         }
+        .clipShape(UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 23, bottomTrailingRadius: 23, topTrailingRadius: 0))
     }
 
     @ViewBuilder
@@ -1096,65 +1123,6 @@ struct MenuPanelView: View {
                 .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color.white, lineWidth: 2))
                 .overlay(RoundedRectangle(cornerRadius: 21.5, style: .continuous).strokeBorder(Color(hex: "#f2b6a4"), lineWidth: 2).padding(-2))
         )
-    }
-
-    // MARK: 底部
-
-    private var footerView: some View {
-        HStack(spacing: 8) {
-            Button {
-                app.openOpenCode()
-            } label: {
-                HStack(spacing: 6) {
-                    Text("打开 OpenCode")
-                    Image(systemName: "arrow.up.right").font(.system(size: 11, weight: .bold))
-                }
-                .font(.system(size: 12.5, weight: .heavy))
-                .foregroundColor(.white)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: 15, style: .continuous)
-                        .fill(LinearGradient(colors: [Color(hex: "#84dab9"), Color(hex: "#56be9f")], startPoint: .top, endPoint: .bottom))
-                        .shadow(color: Color(hex: "#3a9577"), radius: 0, x: 0, y: 4)
-                )
-                .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(Color.white, lineWidth: 2.5))
-            }
-            .buttonStyle(.plain)
-
-            footerIconButton(systemName: "eye.fill", on: app.settingsSnapshot.petVisible, help: app.settingsSnapshot.petVisible ? "隐藏桌面宠物" : "显示桌面宠物") {
-                app.togglePetVisibleAction()
-                showToast(app.settingsSnapshot.petVisible ? "已隐藏桌面宠物" : "已显示桌面宠物")
-            }
-            footerIconButton(systemName: "gearshape.fill", on: false, help: "设置") { app.openSettingsWindow() }
-            footerIconButton(systemName: "power", on: false, help: "退出 OpenMoyu") { app.quitAction() }
-        }
-        .padding(.horizontal, 13)
-        .padding(.top, 11)
-        .padding(.bottom, 13)
-        .background(LinearGradient(colors: [Color(hex: "#fbf2df"), Color(hex: "#f4e7cf")], startPoint: .top, endPoint: .bottom))
-        .overlay(alignment: .top) { DashedDivider(color: AC.brown2.opacity(0.26)) }
-        .clipShape(UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 23, bottomTrailingRadius: 23, topTrailingRadius: 0))
-    }
-
-    private func footerIconButton(systemName: String, on: Bool, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(on ? .white : Color(hex: "#9a8169"))
-                .frame(width: 38, height: 38)
-                .background(
-                    Circle()
-                        .fill(on
-                              ? AnyShapeStyle(LinearGradient(colors: [Color(hex: "#84dab9"), Color(hex: "#56be9f")], startPoint: .top, endPoint: .bottom))
-                              : AnyShapeStyle(Color(hex: "#fffdf8")))
-                        .shadow(color: on ? Color(hex: "#3a9577") : Color(hex: "#e2d4bc"), radius: 0, x: 0, y: 3)
-                )
-                .overlay(Circle().strokeBorder(Color.white, lineWidth: 2))
-                .overlay(Circle().strokeBorder(AC.brown2.opacity(on ? 0 : 0.14), lineWidth: 1.5).padding(-1))
-        }
-        .buttonStyle(.plain)
-        .help(help)
     }
 
     // MARK: 交互

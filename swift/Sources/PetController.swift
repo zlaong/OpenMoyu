@@ -8,6 +8,7 @@ final class PetController: NSObject, ObservableObject {
     static let shared = PetController()
 
     @Published var settingsSnapshot = SettingsSnapshot()
+    let settingsStore = SettingsStore()
 
     let skinOrder = ["deepseek", "claude", "gpt", "gemini"]
     let skinTable: [String: (label: String, modelLabel: String)] = [
@@ -1321,7 +1322,10 @@ final class PetController: NSObject, ObservableObject {
             if autoHidden && Self.activeMoods.contains(st.mood) {
                 wakeFromHibernate(manual: false)
             }
-            petView.apply(state: st, manifest: manifest)
+            // 拖拽中只保移动流畅：气泡、字幕等状态刷新等松手后再补
+            if !petView.dragging {
+                petView.apply(state: st, manifest: manifest)
+            }
             refreshTray(state: st)
             updateSettingsSnapshot(state: st)
             if st.mood == .idle || st.mood == .connecting || st.mood == .offline {
@@ -1505,6 +1509,9 @@ final class PetController: NSObject, ObservableObject {
 
     func handleDragEnd() {
         saveWindowPosition()
+        if let cur = lastState {
+            petView.apply(state: cur, manifest: manifest)
+        }
         if let cur = lastState, let def = manifest.skins[effectiveSkinId] {
             if cur.mood == .idle {
                 sleepStarted = false
@@ -1609,6 +1616,19 @@ final class PetController: NSObject, ObservableObject {
         saveConfig()
         updateEffectiveSkin(now: nowSec())
         publishState(force: true)
+    }
+
+    /// 点选角色预览卡片：直接切成固定形象并选中该角色
+    func selectSkin(_ id: String) {
+        guard manifest.skins[id] != nil else { return }
+        config.skinMode = "fixed"
+        config.skinId = id
+        pendingSkin = nil
+        pendingSkinSince = 0
+        saveConfig()
+        updateEffectiveSkin(now: nowSec())
+        publishState(force: true)
+        updateSettingsSnapshot()
     }
 
     func setScale(_ value: Double) {
@@ -1734,6 +1754,9 @@ final class PetController: NSObject, ObservableObject {
         if snap != settingsSnapshot {
             settingsSnapshot = snap
         }
+        if snap != settingsStore.snapshot {
+            settingsStore.snapshot = snap
+        }
     }
 
     // MARK: - 窗口 / 托盘
@@ -1847,15 +1870,7 @@ final class PetController: NSObject, ObservableObject {
     }
 
     @objc func statusItemClicked(_ sender: Any?) {
-        if let event = NSApp.currentEvent, event.type == .rightMouseUp {
-            hideMenuPanel()
-            if let menu = trayMenu {
-                statusItem?.menu = menu
-                statusItem?.button?.performClick(nil)
-                statusItem?.menu = nil
-            }
-            return
-        }
+        // 左键和右键都打开同一套面板，不再维护第二套原生菜单
         toggleMenuPanel()
     }
 
@@ -2146,21 +2161,44 @@ final class PetController: NSObject, ObservableObject {
 
     func openSettingsWindow() {
         hideMenuPanel()
+        // 主窗口打开期间按普通 App 显示在 Dock，关闭后恢复纯菜单栏模式
+        NSApp.setActivationPolicy(.regular)
         if let w = settingsWindow {
             w.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 430, height: 760), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        let vis = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let winW = min(1120, max(920, vis.width - 80))
+        let winH = min(840, max(760, vis.height - 80))
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: winW, height: winH), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         w.title = "OpenMoyu · 设置"
         w.isReleasedWhenClosed = false
+        w.minSize = NSSize(width: 900, height: 720)
         w.center()
-        w.appearance = NSAppearance(named: .darkAqua)
-        w.backgroundColor = NSColor(calibratedRed: 15/255, green: 23/255, blue: 38/255, alpha: 1)
+        w.appearance = NSAppearance(named: .aqua)
+        w.backgroundColor = NSColor(calibratedRed: 0.96, green: 0.97, blue: 0.92, alpha: 1)
+        w.titlebarAppearsTransparent = true
         let hosting = NSHostingController(rootView: SettingsView(app: self))
         w.contentViewController = hosting
         settingsWindow = w
+        NotificationCenter.default.addObserver(self, selector: #selector(settingsWindowWillClose(_:)), name: NSWindow.willCloseNotification, object: w)
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    @objc func settingsWindowWillClose(_ note: Notification) {
+        guard let w = note.object as? NSWindow, w === settingsWindow else { return }
+        NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: w)
+        // 真正销毁窗口与设置页（连同动作预览播放器），桌宠和菜单栏继续留在后台
+        DispatchQueue.main.async { [weak self, weak w] in
+            guard let w = w else { return }
+            w.contentViewController = nil
+            if self?.settingsWindow === w {
+                self?.settingsWindow = nil
+                // 主窗口关掉后退出 Dock，只保留菜单栏图标和桌宠
+                NSApp.setActivationPolicy(.accessory)
+            }
+        }
     }
 }

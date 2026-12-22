@@ -44,7 +44,13 @@ final class TransparentVideoPlayer: NSObject {
     private let maxQueuedFrames = 3
 
     override init() {
-        guard let device = MTLCreateSystemDefaultDevice(),
+        // 双显卡 Intel Mac 上 MTLCreateSystemDefaultDevice() 会默认拿独显，唤醒独显耗电发热明显。
+        // 640×360 的视频用集显完全够，优先挑低功耗/核显设备，找不到再退回系统默认。
+        let allDevices = MTLCopyAllDevices()
+        let picked = allDevices.first(where: { $0.isLowPower })
+            ?? allDevices.first(where: { $0.hasUnifiedMemory })
+            ?? MTLCreateSystemDefaultDevice()
+        guard let device = picked,
               let queue = device.makeCommandQueue() else {
             fatalError("Metal unavailable")
         }
