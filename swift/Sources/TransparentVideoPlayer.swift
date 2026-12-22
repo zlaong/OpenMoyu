@@ -202,9 +202,10 @@ final class TransparentVideoPlayer: NSObject {
     }
 
     private func configureLayer(_ index: Int, crop: CGRect) {
-        guard index >= 0, index < metalLayers.count, stageBounds.width > 0, stageBounds.height > 0 else { return }
+        guard index >= 0, index < metalLayers.count else { return }
         let c = normalizedCrop(crop)
         layerCrops[index] = c
+        guard stageBounds.width > 0, stageBounds.height > 0 else { return }
         let frame = CGRect(
             origin: CGPoint(x: stageBounds.minX + c.minX * stageBounds.width,
                             y: stageBounds.minY + (1 - c.maxY) * stageBounds.height),
@@ -233,7 +234,7 @@ final class TransparentVideoPlayer: NSObject {
         layer.frame = bounds
         layer.contentsScale = scale
         for i in 0..<metalLayers.count {
-            if metalLayers[i].frame.width > 0 { configureLayer(i, crop: layerCrops[i]) }
+            configureLayer(i, crop: layerCrops[i])
         }
         CATransaction.commit()
     }
