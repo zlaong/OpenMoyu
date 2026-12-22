@@ -1526,7 +1526,11 @@ final class PetController: NSObject, ObservableObject {
         if let arr = def.crops?[name], arr.count == 4 {
             crop = CGRect(x: arr[0], y: arr[1], width: arr[2], height: arr[3])
         }
-        petView.playVideo(url: url, loop: loop, crop: crop) { [weak self] in
+        var alphaURL: URL?
+        if let arel = def.alphaFiles?[name] {
+            alphaURL = mediaURL(arel)
+        }
+        petView.playVideo(url: url, alphaURL: alphaURL, loop: loop, crop: crop) { [weak self] in
             guard let self = self, self.clipGen == gen else { return }
             onEnded?()
         }

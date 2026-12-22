@@ -94,6 +94,7 @@ struct SkinDef: Codable {
     let label: String
     let modelLabel: String
     let files: [String: String]
+    let alphaFiles: [String: String]?
     let clips: SkinClips
     let clicks: [String]
     let random: [String]

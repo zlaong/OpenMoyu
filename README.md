@@ -55,9 +55,10 @@
 
 - **Electron 版**：`OpenMoyu.app`（Web 技术，直接播放透明 WebM）
 - **Swift 原生版**：`OpenMoyu.app`（AppKit/SwiftUI + 自研透明视频播放器，目标是把 Intel 机型资源占用压到最低）
-  - 用 `AVAssetReader`（VideoToolbox 硬件解码）读取 HEVC-alpha 的 `.mov`，拿到 `CVPixelBuffer` 的 IOSurface 零拷贝纹理，再经 Metal shader 直接绘制到 `CAMetalLayer`，不再经过 AVPlayer / AVPlayerLayer / CoreAnimation 的透明视频合成链路
-  - 每条新版高清动画按整段 alpha 并集包围盒记录裁剪框（`tools/crops.json`），只渲染和合成角色实际占据的区域，显著缩小 GPU 填充面积与 WindowServer 合成脏区域
-  - Swift 端素材保持原分辨率 1280×720 / 30fps（HEVC 透明视频）；旧版 109 条 DeepSeek 素材为 960×540 / 24fps
+  - 用 `AVAssetReader`（VideoToolbox 硬件解码）读取 `.mov`，拿到 `CVPixelBuffer` 的 IOSurface 零拷贝纹理，再经 Metal shader 直接绘制到 `CAMetalLayer`，不再经过 AVPlayer / AVPlayerLayer / CoreAnimation 的透明视频合成链路
+  - 新版高清 DeepSeek 素材拆成「不透明 HEVC 颜色层（yuv420p）+ 独立灰度 alpha 层」两个文件：把透明通道作为 yuv420p 的 Y 平面编码，解码后走原生 420v 硬件格式，在 Metal shader 里做 YUV→RGB 与 alpha 合成，避开 Intel 上 HEVC-alpha 慢路径和 BGRA 软件转换；慢动作片段（待机/思考/等待/整理/出错/写毛笔字等）降到 15fps，其它保持 30fps
+  - 每条新版高清动画按整段 alpha 并集包围盒记录裁剪框（`tools/crops.json`），转码时直接裁掉透明画布再编码，播放时再按裁剪框摆回原画布位置；既减少解码像素量，又缩小 GPU 填充面积与 WindowServer 合成脏区域
+  - 旧版 109 条 DeepSeek 素材（960×540 / 24fps）仍走 HEVC-alpha 单文件 + BGRA 路径
 
 ## 目录结构
 
@@ -100,7 +101,7 @@ npm run package:mac         # 产出 dist/OpenMoyu.app
 python3 tools/despill-webm.py <原始.webm> <输出.webm> [--crf 28]
 
 # Swift 原生版（在 Mac mini 上编译 universal：Apple Silicon + Intel）
-python3 tools/build-swift-assets.py   # 生成 assets/swift（HEVC 透明 mov + skins.json，读取 tools/crops.json）
+python3 tools/build-swift-assets.py   # 生成 assets/swift（新版为颜色层 + alpha 层双 mov，旧版为 HEVC-alpha mov；读取 tools/crops.json）
 bash tools/package-swift.sh           # 产出 dist/OpenMoyu.app
 ```
 

@@ -5,21 +5,30 @@ import Metal
 import QuartzCore
 import CoreVideo
 
-/// 自定义透明视频播放器：AVAssetReader 解码 HEVC-alpha → IOSurface 零拷贝 → Metal 直接画到 CAMetalLayer。
-/// 替代 AVPlayerLayer，避免 AVPlayer 调度与 CoreAnimation/vImage 的透明视频合成开销。
+/// 自定义透明视频播放器：
+/// - 新版高清素材：不透明 HEVC 颜色层（420v）+ 独立灰度 alpha 层（420v），AVAssetReader 原生硬解后
+///   由 Metal shader 直接做 YUV→RGB + alpha 合成，避开 HEVC-alpha 慢路径和 BGRA 软件转换；
+/// - 旧版素材：AVAssetReader 解 HEVC-alpha 输出 BGRA，同样经 Metal 直出 CAMetalLayer。
 final class TransparentVideoPlayer: NSObject {
     let layer: CAMetalLayer
     var onActiveChange: ((Bool) -> Void)?
 
+    private struct QueuedFrame {
+        let color: CVPixelBuffer
+        let alpha: CVPixelBuffer?
+        let time: Double
+    }
+
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
-    private let pipeline: MTLRenderPipelineState
+    private let pipelineLegacy: MTLRenderPipelineState
+    private let pipelineYUV: MTLRenderPipelineState
     private var textureCache: CVMetalTextureCache?
 
     private let decodeQueue = DispatchQueue(label: "com.zlaong.openmoyu.video.decode", qos: .userInteractive)
     private let cond = NSCondition()
-    private var frames: [(buffer: CVPixelBuffer, time: Double)] = []
-    private var pending: CVPixelBuffer?
+    private var frames: [QueuedFrame] = []
+    private var pending: QueuedFrame?
 
     private var gen: Int = 0
     private var loopFlag = false
@@ -33,7 +42,6 @@ final class TransparentVideoPlayer: NSObject {
     private var onEnded: (() -> Void)?
 
     private let maxQueuedFrames = 3
-    private var cropRect = SIMD4<Float>(0, 0, 1, 1)
 
     override init() {
         guard let device = MTLCreateSystemDefaultDevice(),
@@ -46,25 +54,48 @@ final class TransparentVideoPlayer: NSObject {
         #include <metal_stdlib>
         using namespace metal;
         struct VOut { float4 pos [[position]]; float2 uv; };
-        vertex VOut vmain(uint vid [[vertex_id]], constant float4 &uvr [[buffer(0)]]) {
+        vertex VOut vmain(uint vid [[vertex_id]]) {
             float2 p[4] = { float2(-1.0, -1.0), float2(1.0, -1.0), float2(-1.0, 1.0), float2(1.0, 1.0) };
             float2 t[4] = { float2(0.0, 1.0), float2(1.0, 1.0), float2(0.0, 0.0), float2(1.0, 0.0) };
             VOut o;
             o.pos = float4(p[vid], 0.0, 1.0);
-            o.uv = float2(uvr.x + t[vid].x * uvr.z, uvr.y + t[vid].y * uvr.w);
+            o.uv = t[vid];
             return o;
         }
-        fragment float4 fmain(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]]) {
+        fragment float4 flegacy(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]]) {
             constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
             return tex.sample(s, in.uv);
         }
+        fragment float4 fyuv(VOut in [[stage_in]],
+                             texture2d<float> texY [[texture(0)]],
+                             texture2d<float> texUV [[texture(1)]],
+                             texture2d<float> texA [[texture(2)]]) {
+            constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
+            float y = texY.sample(s, in.uv).r;
+            float2 cbcr = texUV.sample(s, in.uv).rg;
+            float yy = (y - 16.0 / 255.0) * (255.0 / 219.0);
+            float cb = (cbcr.x - 128.0 / 255.0) * (255.0 / 224.0);
+            float cr = (cbcr.y - 128.0 / 255.0) * (255.0 / 224.0);
+            float3 rgb;
+            rgb.r = yy + 1.5748 * cr;
+            rgb.g = yy - 0.1873 * cb - 0.4681 * cr;
+            rgb.b = yy + 1.8556 * cb;
+            float a = clamp((texA.sample(s, in.uv).r - 16.0 / 255.0) * (255.0 / 219.0), 0.0, 1.0);
+            rgb = clamp(rgb, 0.0, 1.0) * a;
+            return float4(rgb, a);
+        }
         """
         let library = try! device.makeLibrary(source: src, options: nil)
-        let desc = MTLRenderPipelineDescriptor()
-        desc.vertexFunction = library.makeFunction(name: "vmain")
-        desc.fragmentFunction = library.makeFunction(name: "fmain")
-        desc.colorAttachments[0].pixelFormat = .bgra8Unorm
-        self.pipeline = try! device.makeRenderPipelineState(descriptor: desc)
+        let vfn = library.makeFunction(name: "vmain")
+        func makePipeline(_ frag: String) -> MTLRenderPipelineState {
+            let d = MTLRenderPipelineDescriptor()
+            d.vertexFunction = vfn
+            d.fragmentFunction = library.makeFunction(name: frag)
+            d.colorAttachments[0].pixelFormat = .bgra8Unorm
+            return try! device.makeRenderPipelineState(descriptor: d)
+        }
+        self.pipelineLegacy = makePipeline("flegacy")
+        self.pipelineYUV = makePipeline("fyuv")
 
         let l = CAMetalLayer()
         l.device = device
@@ -90,8 +121,7 @@ final class TransparentVideoPlayer: NSObject {
             size: CGSize(width: max(0.01, min(1 - cx, crop.width)),
                          height: max(0.01, min(1 - cy, crop.height)))
         )
-        cropRect = SIMD4<Float>(Float(c.minX), Float(c.minY), Float(c.width), Float(c.height))
-        // crop 以左上角为原点；CALayer 坐标原点在左下角
+        // crop 以左上角为原点；CALayer 坐标原点在左下角。视频本身已按裁剪框预裁，这里只负责摆回原画布位置
         let frame = CGRect(
             origin: CGPoint(x: bounds.minX + c.minX * bounds.width,
                             y: bounds.minY + (1 - c.maxY) * bounds.height),
@@ -110,7 +140,7 @@ final class TransparentVideoPlayer: NSObject {
         CATransaction.commit()
     }
 
-    func play(url: URL, loop: Bool, onEnded: @escaping () -> Void) {
+    func play(url: URL, alphaURL: URL?, loop: Bool, onEnded: @escaping () -> Void) {
         cond.lock()
         gen += 1
         let g = gen
@@ -129,7 +159,12 @@ final class TransparentVideoPlayer: NSObject {
         cond.unlock()
         onActiveChange?(true)
         decodeQueue.async { [weak self] in
-            self?.decodeLoop(url: url, loop: loop, gen: g)
+            guard let self = self else { return }
+            if let a = alphaURL {
+                self.decodeLoopTwoStream(colorURL: url, alphaURL: a, loop: loop, gen: g)
+            } else {
+                self.decodeLoopLegacy(url: url, loop: loop, gen: g)
+            }
         }
     }
 
@@ -174,7 +209,7 @@ final class TransparentVideoPlayer: NSObject {
         cond.unlock()
     }
 
-    private func enqueue(_ pb: CVPixelBuffer, time: Double, gen g: Int) -> Bool {
+    private func enqueue(_ frame: QueuedFrame, gen g: Int) -> Bool {
         cond.lock()
         defer { cond.unlock() }
         while frames.count >= maxQueuedFrames {
@@ -182,66 +217,102 @@ final class TransparentVideoPlayer: NSObject {
             cond.wait(until: Date().addingTimeInterval(0.05))
         }
         if gen != g { return false }
-        frames.append((pb, time))
+        frames.append(frame)
         cond.broadcast()
         return true
     }
 
-    private func decodeLoop(url: URL, loop: Bool, gen g: Int) {
+    private func makeReader(_ url: URL, format: OSType) -> (AVAssetReader, AVAssetReaderTrackOutput, Double)? {
         let asset = AVURLAsset(url: url)
-        guard let track = asset.tracks(withMediaType: .video).first else {
-            finishDecode(gen: g)
-            return
-        }
-        var clipDuration = CMTimeGetSeconds(track.timeRange.duration)
-        if !(clipDuration.isFinite && clipDuration > 0) {
-            clipDuration = CMTimeGetSeconds(asset.duration)
-        }
-        if !(clipDuration.isFinite && clipDuration > 0) { clipDuration = 0 }
-        cond.lock()
-        if gen == g { duration = clipDuration }
-        cond.unlock()
+        guard let track = asset.tracks(withMediaType: .video).first else { return nil }
+        var dur = CMTimeGetSeconds(track.timeRange.duration)
+        if !(dur.isFinite && dur > 0) { dur = CMTimeGetSeconds(asset.duration) }
+        guard let reader = try? AVAssetReader(asset: asset) else { return nil }
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: format
+        ])
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { return nil }
+        reader.add(output)
+        guard reader.startReading() else { return nil }
+        return (reader, output, dur.isFinite && dur > 0 ? dur : 0)
+    }
 
+    private func decodeLoopLegacy(url: URL, loop: Bool, gen g: Int) {
         var baseTime = 0.0
+        var clipDuration = 0.0
         while true {
             if !isCurrent(g) { return }
-            do {
-                let reader = try AVAssetReader(asset: asset)
-                let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
-                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
-                ])
-                output.alwaysCopiesSampleData = false
-                guard reader.canAdd(output) else { finishDecode(gen: g); return }
-                reader.add(output)
-                guard reader.startReading() else { finishDecode(gen: g); return }
-                var firstPTS: Double?
-                var lastRel = baseTime
-                while true {
-                    if !isCurrent(g) { reader.cancelReading(); return }
-                    guard let sample = output.copyNextSampleBuffer() else { break }
-                    guard let pb = CMSampleBufferGetImageBuffer(sample) else { continue }
-                    var pts = CMTimeGetSeconds(CMSampleBufferGetOutputPresentationTimeStamp(sample))
-                    if !pts.isFinite {
-                        pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample))
-                    }
-                    if firstPTS == nil { firstPTS = pts.isFinite ? pts : 0 }
-                    let rel = baseTime + ((pts.isFinite ? pts : (firstPTS ?? 0)) - (firstPTS ?? 0))
-                    lastRel = max(lastRel, rel)
-                    if !enqueue(pb, time: rel, gen: g) {
-                        reader.cancelReading()
-                        return
-                    }
-                }
-                if !loop {
-                    finishDecode(gen: g)
-                    return
-                }
-                let step = clipDuration > 0 ? clipDuration : max(0.04, lastRel - baseTime + 1.0 / 24.0)
-                baseTime += step
-            } catch {
+            guard let (reader, output, dur) = makeReader(url, format: kCVPixelFormatType_32BGRA) else {
                 finishDecode(gen: g)
                 return
             }
+            if clipDuration == 0 {
+                clipDuration = dur
+                cond.lock()
+                if gen == g { duration = clipDuration }
+                cond.unlock()
+            }
+            var firstPTS: Double?
+            var lastRel = baseTime
+            while true {
+                if !isCurrent(g) { reader.cancelReading(); return }
+                guard let sample = output.copyNextSampleBuffer() else { break }
+                guard let pb = CMSampleBufferGetImageBuffer(sample) else { continue }
+                var pts = CMTimeGetSeconds(CMSampleBufferGetOutputPresentationTimeStamp(sample))
+                if !pts.isFinite { pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample)) }
+                if firstPTS == nil { firstPTS = pts.isFinite ? pts : 0 }
+                let rel = baseTime + ((pts.isFinite ? pts : (firstPTS ?? 0)) - (firstPTS ?? 0))
+                lastRel = max(lastRel, rel)
+                if !enqueue(QueuedFrame(color: pb, alpha: nil, time: rel), gen: g) {
+                    reader.cancelReading()
+                    return
+                }
+            }
+            if !loop { finishDecode(gen: g); return }
+            let step = clipDuration > 0 ? clipDuration : max(0.04, lastRel - baseTime + 1.0 / 24.0)
+            baseTime += step
+        }
+    }
+
+    private func decodeLoopTwoStream(colorURL: URL, alphaURL: URL, loop: Bool, gen g: Int) {
+        let fmt = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        var baseTime = 0.0
+        var clipDuration = 0.0
+        while true {
+            if !isCurrent(g) { return }
+            guard let (cReader, cOut, cDur) = makeReader(colorURL, format: fmt),
+                  let (aReader, aOut, aDur) = makeReader(alphaURL, format: fmt) else {
+                finishDecode(gen: g)
+                return
+            }
+            if clipDuration == 0 {
+                clipDuration = cDur > 0 ? cDur : aDur
+                cond.lock()
+                if gen == g { duration = clipDuration }
+                cond.unlock()
+            }
+            var firstPTS: Double?
+            var lastRel = baseTime
+            while true {
+                if !isCurrent(g) { cReader.cancelReading(); aReader.cancelReading(); return }
+                guard let cSample = cOut.copyNextSampleBuffer(),
+                      let aSample = aOut.copyNextSampleBuffer() else { break }
+                guard let cpb = CMSampleBufferGetImageBuffer(cSample),
+                      let apb = CMSampleBufferGetImageBuffer(aSample) else { continue }
+                var pts = CMTimeGetSeconds(CMSampleBufferGetOutputPresentationTimeStamp(cSample))
+                if !pts.isFinite { pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(cSample)) }
+                if firstPTS == nil { firstPTS = pts.isFinite ? pts : 0 }
+                let rel = baseTime + ((pts.isFinite ? pts : (firstPTS ?? 0)) - (firstPTS ?? 0))
+                lastRel = max(lastRel, rel)
+                if !enqueue(QueuedFrame(color: cpb, alpha: apb, time: rel), gen: g) {
+                    cReader.cancelReading(); aReader.cancelReading()
+                    return
+                }
+            }
+            if !loop { finishDecode(gen: g); return }
+            let step = clipDuration > 0 ? clipDuration : max(0.04, lastRel - baseTime + 1.0 / 24.0)
+            baseTime += step
         }
     }
 
@@ -264,11 +335,11 @@ final class TransparentVideoPlayer: NSObject {
         }
         var toDraw = pending
         if toDraw == nil, let f = frames.first, f.time <= elapsed + 0.004 {
-            pending = f.buffer
+            pending = f
             frames.removeFirst()
             lastConsumedTime = f.time
             cond.broadcast()
-            toDraw = f.buffer
+            toDraw = f
         }
         var shouldEnd = false
         if !loopFlag && decodeDone && frames.isEmpty && pending == nil {
@@ -292,39 +363,72 @@ final class TransparentVideoPlayer: NSObject {
             return
         }
         cond.unlock()
-        if let pb = toDraw, render(pb) {
+        if let frame = toDraw, render(frame) {
             cond.lock()
-            if pending === pb { pending = nil }
+            if let p = pending, p.color === frame.color { pending = nil }
             cond.unlock()
         }
     }
 
-    private func render(_ pb: CVPixelBuffer) -> Bool {
+    private func planeTexture(_ cache: CVMetalTextureCache, _ pb: CVPixelBuffer,
+                              plane: Int, format: MTLPixelFormat) -> (CVMetalTexture, MTLTexture)? {
+        let w = CVPixelBufferGetWidthOfPlane(pb, plane)
+        let h = CVPixelBufferGetHeightOfPlane(pb, plane)
+        guard w > 0, h > 0 else { return nil }
+        var cv: CVMetalTexture?
+        let st = CVMetalTextureCacheCreateTextureFromImage(
+            kCFAllocatorDefault, cache, pb, nil, format, w, h, plane, &cv)
+        guard st == kCVReturnSuccess, let cv = cv, let tex = CVMetalTextureGetTexture(cv) else { return nil }
+        return (cv, tex)
+    }
+
+    private func render(_ frame: QueuedFrame) -> Bool {
         guard layer.drawableSize.width > 0, layer.drawableSize.height > 0,
               let cache = textureCache, let drawable = layer.nextDrawable() else { return false }
-        let w = CVPixelBufferGetWidth(pb)
-        let h = CVPixelBufferGetHeight(pb)
-        var cvTex: CVMetalTexture?
-        let st = CVMetalTextureCacheCreateTextureFromImage(
-            kCFAllocatorDefault, cache, pb, nil, .bgra8Unorm, w, h, 0, &cvTex)
-        guard st == kCVReturnSuccess, let cvTex = cvTex, let tex = CVMetalTextureGetTexture(cvTex) else { return false }
-        guard let cb = commandQueue.makeCommandBuffer() else { return false }
         let rp = MTLRenderPassDescriptor()
         rp.colorAttachments[0].texture = drawable.texture
         rp.colorAttachments[0].loadAction = .clear
         rp.colorAttachments[0].storeAction = .store
         rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-        guard let enc = cb.makeRenderCommandEncoder(descriptor: rp) else { return false }
-        enc.setRenderPipelineState(pipeline)
-        var rect = cropRect
-        enc.setVertexBytes(&rect, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
+        guard let cb = commandQueue.makeCommandBuffer(),
+              let enc = cb.makeRenderCommandEncoder(descriptor: rp) else { return false }
+
+        if let aBuf = frame.alpha {
+            guard let (cy, yTex) = planeTexture(cache, frame.color, plane: 0, format: .r8Unorm),
+                  let (cuv, uvTex) = planeTexture(cache, frame.color, plane: 1, format: .rg8Unorm),
+                  let (ca, aTex) = planeTexture(cache, aBuf, plane: 0, format: .r8Unorm) else {
+                enc.endEncoding()
+                return false
+            }
+            enc.setRenderPipelineState(pipelineYUV)
+            enc.setFragmentTexture(yTex, index: 0)
+            enc.setFragmentTexture(uvTex, index: 1)
+            enc.setFragmentTexture(aTex, index: 2)
+            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            enc.endEncoding()
+            cb.present(drawable)
+            let keep = (cy, cuv, ca, frame.color, aBuf)
+            cb.addCompletedHandler { _ in withExtendedLifetime(keep) {} }
+            cb.commit()
+            return true
+        }
+
+        let w = CVPixelBufferGetWidth(frame.color)
+        let h = CVPixelBufferGetHeight(frame.color)
+        var cvLegacy: CVMetalTexture?
+        let st = CVMetalTextureCacheCreateTextureFromImage(
+            kCFAllocatorDefault, cache, frame.color, nil, .bgra8Unorm, w, h, 0, &cvLegacy)
+        guard st == kCVReturnSuccess, let ctex = cvLegacy, let tex = CVMetalTextureGetTexture(ctex) else {
+            enc.endEncoding()
+            return false
+        }
+        enc.setRenderPipelineState(pipelineLegacy)
         enc.setFragmentTexture(tex, index: 0)
         enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         enc.endEncoding()
         cb.present(drawable)
-        cb.addCompletedHandler { _ in
-            withExtendedLifetime((cvTex, pb)) {}
-        }
+        let keep = (ctex, frame.color)
+        cb.addCompletedHandler { _ in withExtendedLifetime(keep) {} }
         cb.commit()
         return true
     }

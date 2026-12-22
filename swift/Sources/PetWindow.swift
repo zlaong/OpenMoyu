@@ -1174,10 +1174,10 @@ final class PetView: NSView {
         }
     }
 
-    func playVideo(url: URL, loop: Bool, crop: CGRect?, onEnded: @escaping () -> Void) {
+    func playVideo(url: URL, alphaURL: URL?, loop: Bool, crop: CGRect?, onEnded: @escaping () -> Void) {
         videoCrop = crop ?? CGRect(x: 0, y: 0, width: 1, height: 1)
         syncVideoLayout()
-        videoPlayer.play(url: url, loop: loop, onEnded: onEnded)
+        videoPlayer.play(url: url, alphaURL: alphaURL, loop: loop, onEnded: onEnded)
     }
 
     func pauseVideo() {
