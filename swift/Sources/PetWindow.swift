@@ -28,6 +28,7 @@ final class BubbleView: NSView {
 
     private var animTimer: Timer?
     private var animMood: Mood?
+    private var animInterval: TimeInterval = 0
     private var animStart: Double = 0
     private var textWidthCache: [String: CGFloat] = [:]
     private var lineHeightCache: [String: CGFloat] = [:]
@@ -230,19 +231,31 @@ final class BubbleView: NSView {
         }
     }
 
+    private func animationInterval(for mood: Mood) -> TimeInterval {
+        switch mood {
+        case .working: return 1.0 / 24.0          // 波浪/扳手需要流畅
+        case .thinking, .waiting: return 1.0 / 8.0 // 图标每 0.3s 闪一次
+        case .error, .success: return 1.0 / 12.0   // 步进抖动/彩带
+        default: return 1.0 / 12.0
+        }
+    }
+
     /// 根据状态启停动效；同状态复用定时器，避免刷新重置相位造成闪动
     func syncAnimation() {
         guard visible, needsAnimation() else {
             animTimer?.invalidate()
             animTimer = nil
             animMood = nil
+            animInterval = 0
             return
         }
-        if animTimer != nil && animMood == mood { return }
+        let interval = animationInterval(for: mood)
+        if animTimer != nil && animMood == mood && abs(animInterval - interval) < 0.0001 { return }
         animTimer?.invalidate()
         animMood = mood
+        animInterval = interval
         animStart = nowSec()
-        let t = Timer(timeInterval: 1.0 / 24.0, repeats: true) { [weak self] _ in
+        let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             guard let self = self, self.visible else { return }
             self.updateLayerAnimations()
         }
@@ -720,7 +733,6 @@ final class PetView: NSView {
     let stageView = NSView()
     let characterHost = CALayer()
     let videoPlayer = TransparentVideoPlayer()
-    var frameLink: CADisplayLink?
     var videoCrop = CGRect(x: 0, y: 0, width: 1, height: 1)
 
     var scale: CGFloat = 1.0
@@ -737,6 +749,7 @@ final class PetView: NSView {
     var pendingWorkingVariant: String?
     var pendingWorkingSince: Double = 0
     var workingClipStartedAt: Double = 0
+    private var lastBubbleKey: String = ""
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -758,17 +771,6 @@ final class PetView: NSView {
         bubbleView.alphaValue = 0
         addSubview(bubbleView)
 
-        let link = self.displayLink(target: self, selector: #selector(onFrameTick(_:)))
-        link.add(to: .main, forMode: .common)
-        link.isPaused = true
-        frameLink = link
-        videoPlayer.onActiveChange = { [weak self] active in
-            self?.frameLink?.isPaused = !active
-        }
-    }
-
-    @objc private func onFrameTick(_ link: CADisplayLink) {
-        videoPlayer.tick()
     }
 
     override func viewDidMoveToWindow() {
@@ -814,8 +816,11 @@ final class PetView: NSView {
         let height = (BubbleView.tailH + BubbleView.headroom) * s + bubbleView.panelHeight(s)
         let bubbleX = (bounds.width - panelW) / 2 - BubbleView.outlineW * s
         let bubbleY = stageView.frame.maxY + 18 * s
-        bubbleView.frame = NSRect(x: bubbleX, y: bubbleY, width: width, height: height)
-        bubbleView.needsDisplay = true
+        let newFrame = NSRect(x: bubbleX, y: bubbleY, width: width, height: height)
+        if bubbleView.frame != newFrame {
+            bubbleView.frame = newFrame
+            bubbleView.needsDisplay = true
+        }
     }
 
     func hitRects() -> [NSRect] {
@@ -861,42 +866,48 @@ final class PetView: NSView {
             let statusText = bubbleMainText(st)
             let sessionText = bubbleSessionText(st)
             let timeText = bubbleTimeText(st)
+            let statusIcon = bubbleStatusIcon(st)
             let newItems = bubbleItems(st)
-            bubbleView.mainText = statusText
-            bubbleView.sessionTitle = sessionText
-            bubbleView.timeText = timeText
-            bubbleView.statusIcon = bubbleStatusIcon(st)
-            bubbleView.mood = st.mood
-            bubbleView.bubbleOpacity = CGFloat(st.bubbleOpacity)
-            bubbleView.items = newItems
-            // 悬停提示：气泡里放不下的每个任务明细在这里逐条列出
-            var tipParts: [String] = [statusText + (timeText.isEmpty ? "" : " · " + timeText)]
-            if !sessionText.isEmpty { tipParts.append(sessionText) }
-            if st.mood == .waiting && !st.waitDetail.isEmpty {
-                tipParts.append(st.waitDetail)
-            }
-            if st.mood == .working && !newItems.isEmpty {
-                let chips = newItems.map { it -> String in
-                    if it.more > 0 { return "+\(it.more)" }
-                    return it.stack > 1 ? "\(it.label)×\(it.stack)" : it.label
+            let itemsKey = newItems.map { "\($0.icon):\($0.label):\($0.stack):\($0.more)" }.joined(separator: ",")
+            let bubbleKey = "\(statusText)|\(sessionText)|\(timeText)|\(statusIcon ?? "")|\(st.mood.rawValue)|\(st.bubbleOpacity)|\(itemsKey)"
+            if bubbleKey != lastBubbleKey {
+                lastBubbleKey = bubbleKey
+                bubbleView.mainText = statusText
+                bubbleView.sessionTitle = sessionText
+                bubbleView.timeText = timeText
+                bubbleView.statusIcon = statusIcon
+                bubbleView.mood = st.mood
+                bubbleView.bubbleOpacity = CGFloat(st.bubbleOpacity)
+                bubbleView.items = newItems
+                // 悬停提示：气泡里放不下的每个任务明细在这里逐条列出
+                var tipParts: [String] = [statusText + (timeText.isEmpty ? "" : " · " + timeText)]
+                if !sessionText.isEmpty { tipParts.append(sessionText) }
+                if st.mood == .waiting && !st.waitDetail.isEmpty {
+                    tipParts.append(st.waitDetail)
                 }
-                tipParts.append(chips.joined(separator: "、"))
-                if !st.tasks.isEmpty {
-                    let lines = st.tasks.prefix(5).map { task -> String in
-                        let c = task.toolCount > 1 ? "×\(task.toolCount)" : ""
-                        let title = task.title.count > 24 ? String(task.title.prefix(24)) + "…" : task.title
-                        let titlePart = title.isEmpty ? "" : " · " + title
-                        return "· \(toolLabel(task.toolKey))\(c)\(titlePart)"
+                if st.mood == .working && !newItems.isEmpty {
+                    let chips = newItems.map { it -> String in
+                        if it.more > 0 { return "+\(it.more)" }
+                        return it.stack > 1 ? "\(it.label)×\(it.stack)" : it.label
                     }
-                    tipParts.append(lines.joined(separator: "\n"))
-                    if st.tasks.count > 5 { tipParts.append("… 另有 \(st.tasks.count - 5) 个任务") }
+                    tipParts.append(chips.joined(separator: "、"))
+                    if !st.tasks.isEmpty {
+                        let lines = st.tasks.prefix(5).map { task -> String in
+                            let c = task.toolCount > 1 ? "×\(task.toolCount)" : ""
+                            let title = task.title.count > 24 ? String(task.title.prefix(24)) + "…" : task.title
+                            let titlePart = title.isEmpty ? "" : " · " + title
+                            return "· \(toolLabel(task.toolKey))\(c)\(titlePart)"
+                        }
+                        tipParts.append(lines.joined(separator: "\n"))
+                        if st.tasks.count > 5 { tipParts.append("… 另有 \(st.tasks.count - 5) 个任务") }
+                    }
                 }
+                bubbleView.toolTip = tipParts.joined(separator: "\n")
+                bubbleView.visible = true
+                layoutBubble()
+                bubbleView.syncAnimation()
+                bubbleView.needsDisplay = true
             }
-            bubbleView.toolTip = tipParts.joined(separator: "\n")
-            bubbleView.visible = true
-            layoutBubble()
-            bubbleView.syncAnimation()
-            bubbleView.needsDisplay = true
             if bubbleView.alphaValue < 0.99 {
                 NSAnimationContext.runAnimationGroup { ctx in
                     ctx.duration = 0.15
@@ -904,11 +915,13 @@ final class PetView: NSView {
                 }
             }
         } else if bubbleView.alphaValue > 0.01 {
+            lastBubbleKey = ""
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.18
                 bubbleView.animator().alphaValue = 0
             }
-        } else {
+        } else if bubbleView.visible || !lastBubbleKey.isEmpty {
+            lastBubbleKey = ""
             bubbleView.visible = false
             bubbleView.toolTip = nil
             bubbleView.syncAnimation()

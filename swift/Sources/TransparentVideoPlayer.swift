@@ -11,7 +11,6 @@ import CoreVideo
 /// - 旧版素材：AVAssetReader 解 HEVC-alpha 输出 BGRA，同样经 Metal 直出 CAMetalLayer。
 final class TransparentVideoPlayer: NSObject {
     let layer: CAMetalLayer
-    var onActiveChange: ((Bool) -> Void)?
 
     private struct QueuedFrame {
         let color: CVPixelBuffer
@@ -26,6 +25,10 @@ final class TransparentVideoPlayer: NSObject {
     private var textureCache: CVMetalTextureCache?
 
     private let decodeQueue = DispatchQueue(label: "com.zlaong.openmoyu.video.decode", qos: .userInteractive)
+    private let renderQueue = DispatchQueue(label: "com.zlaong.openmoyu.video.render", qos: .userInteractive)
+    private let scheduleLock = NSLock()
+    private var tickScheduled = false
+    private var displayLink: CVDisplayLink?
     private let cond = NSCondition()
     private var frames: [QueuedFrame] = []
     private var pending: QueuedFrame?
@@ -41,7 +44,8 @@ final class TransparentVideoPlayer: NSObject {
     private var active = false
     private var onEnded: (() -> Void)?
 
-    private let maxQueuedFrames = 3
+    private let maxQueuedFrames = 6
+    private var renderedFrames = 0
 
     override init() {
         // 双显卡 Intel Mac 上 MTLCreateSystemDefaultDevice() 会默认拿独显，唤醒独显耗电发热明显。
@@ -112,10 +116,60 @@ final class TransparentVideoPlayer: NSObject {
         l.contentsGravity = .resize
         l.maximumDrawableCount = 3
         l.presentsWithTransaction = false
-        l.allowsNextDrawableTimeout = true
+        l.allowsNextDrawableTimeout = false
         self.layer = l
         super.init()
         CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &textureCache)
+        var link: CVDisplayLink?
+        CVDisplayLinkCreateWithActiveCGDisplays(&link)
+        if let link = link {
+            CVDisplayLinkSetOutputCallback(link, { _, _, inOutputTime, _, _, ctx -> CVReturn in
+                guard let ctx = ctx else { return kCVReturnSuccess }
+                let player = Unmanaged<TransparentVideoPlayer>.fromOpaque(ctx).takeUnretainedValue()
+                player.scheduleTick(outputTime: inOutputTime.pointee)
+                return kCVReturnSuccess
+            }, Unmanaged.passUnretained(self).toOpaque())
+            self.displayLink = link
+        }
+    }
+
+    deinit {
+        if let dl = displayLink, CVDisplayLinkIsRunning(dl) { CVDisplayLinkStop(dl) }
+    }
+
+    private func startDisplayLink() {
+        guard let dl = displayLink else { return }
+        if !CVDisplayLinkIsRunning(dl) { CVDisplayLinkStart(dl) }
+    }
+
+    private func stopDisplayLink() {
+        guard let dl = displayLink else { return }
+        if CVDisplayLinkIsRunning(dl) { CVDisplayLinkStop(dl) }
+    }
+
+    private func scheduleTick(outputTime ts: CVTimeStamp) {
+        scheduleLock.lock()
+        if tickScheduled { scheduleLock.unlock(); return }
+        tickScheduled = true
+        scheduleLock.unlock()
+        var target: Double
+        if ts.hostTime != 0 {
+            target = Double(ts.hostTime) / CVGetHostClockFrequency()
+        } else if ts.videoTimeScale != 0 {
+            target = Double(ts.videoTime) / Double(ts.videoTimeScale)
+        } else {
+            target = CACurrentMediaTime() + 0.008
+        }
+        let lead = max(0, min(0.02, target - CACurrentMediaTime()))
+        renderQueue.async { [weak self] in
+            autoreleasepool {
+                guard let self = self else { return }
+                self.scheduleLock.lock()
+                self.tickScheduled = false
+                self.scheduleLock.unlock()
+                self.tick(lead: lead)
+            }
+        }
     }
 
     func updateLayout(bounds: CGRect, scale: CGFloat, crop: CGRect) {
@@ -163,13 +217,15 @@ final class TransparentVideoPlayer: NSObject {
         self.onEnded = onEnded
         cond.broadcast()
         cond.unlock()
-        onActiveChange?(true)
+        startDisplayLink()
         decodeQueue.async { [weak self] in
-            guard let self = self else { return }
-            if let a = alphaURL {
-                self.decodeLoopTwoStream(colorURL: url, alphaURL: a, loop: loop, gen: g)
-            } else {
-                self.decodeLoopLegacy(url: url, loop: loop, gen: g)
+            autoreleasepool {
+                guard let self = self else { return }
+                if let a = alphaURL {
+                    self.decodeLoopTwoStream(colorURL: url, alphaURL: a, loop: loop, gen: g)
+                } else {
+                    self.decodeLoopLegacy(url: url, loop: loop, gen: g)
+                }
             }
         }
     }
@@ -178,7 +234,7 @@ final class TransparentVideoPlayer: NSObject {
         cond.lock()
         paused = true
         cond.unlock()
-        onActiveChange?(false)
+        stopDisplayLink()
     }
 
     func resume() {
@@ -186,7 +242,7 @@ final class TransparentVideoPlayer: NSObject {
         let shouldRun = active && !decodeDone
         paused = false
         cond.unlock()
-        if shouldRun { onActiveChange?(true) }
+        if shouldRun { startDisplayLink() }
     }
 
     func stop() {
@@ -199,7 +255,7 @@ final class TransparentVideoPlayer: NSObject {
         onEnded = nil
         cond.broadcast()
         cond.unlock()
-        onActiveChange?(false)
+        stopDisplayLink()
     }
 
     private func isCurrent(_ g: Int) -> Bool {
@@ -228,11 +284,15 @@ final class TransparentVideoPlayer: NSObject {
         return true
     }
 
-    private func makeReader(_ url: URL, format: OSType) -> (AVAssetReader, AVAssetReaderTrackOutput, Double)? {
+    private func loadTrack(_ url: URL) -> (AVURLAsset, AVAssetTrack, Double)? {
         let asset = AVURLAsset(url: url)
         guard let track = asset.tracks(withMediaType: .video).first else { return nil }
         var dur = CMTimeGetSeconds(track.timeRange.duration)
         if !(dur.isFinite && dur > 0) { dur = CMTimeGetSeconds(asset.duration) }
+        return (asset, track, dur.isFinite && dur > 0 ? dur : 0)
+    }
+
+    private func makeReader(asset: AVURLAsset, track: AVAssetTrack, format: OSType) -> (AVAssetReader, AVAssetReaderTrackOutput)? {
         guard let reader = try? AVAssetReader(asset: asset) else { return nil }
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: format
@@ -241,88 +301,128 @@ final class TransparentVideoPlayer: NSObject {
         guard reader.canAdd(output) else { return nil }
         reader.add(output)
         guard reader.startReading() else { return nil }
-        return (reader, output, dur.isFinite && dur > 0 ? dur : 0)
+        return (reader, output)
     }
 
     private func decodeLoopLegacy(url: URL, loop: Bool, gen g: Int) {
+        // 资源/轨道只加载一次，循环时只重建 reader；每轮 + 每帧都用 autoreleasepool 释放 CoreMedia 对象，避免线程/句柄/显存泄漏
+        guard let (asset, track, dur) = loadTrack(url) else {
+            finishDecode(gen: g)
+            return
+        }
+        let clipDuration = dur
+        cond.lock()
+        if gen == g { duration = clipDuration }
+        cond.unlock()
         var baseTime = 0.0
-        var clipDuration = 0.0
-        while true {
+        let fmt = kCVPixelFormatType_32BGRA
+        var keepRunning = true
+        while keepRunning {
             if !isCurrent(g) { return }
-            guard let (reader, output, dur) = makeReader(url, format: kCVPixelFormatType_32BGRA) else {
-                finishDecode(gen: g)
-                return
-            }
-            if clipDuration == 0 {
-                clipDuration = dur
-                cond.lock()
-                if gen == g { duration = clipDuration }
-                cond.unlock()
-            }
-            var firstPTS: Double?
-            var lastRel = baseTime
-            while true {
-                if !isCurrent(g) { reader.cancelReading(); return }
-                guard let sample = output.copyNextSampleBuffer() else { break }
-                guard let pb = CMSampleBufferGetImageBuffer(sample) else { continue }
-                var pts = CMTimeGetSeconds(CMSampleBufferGetOutputPresentationTimeStamp(sample))
-                if !pts.isFinite { pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample)) }
-                if firstPTS == nil { firstPTS = pts.isFinite ? pts : 0 }
-                let rel = baseTime + ((pts.isFinite ? pts : (firstPTS ?? 0)) - (firstPTS ?? 0))
-                lastRel = max(lastRel, rel)
-                if !enqueue(QueuedFrame(color: pb, alpha: nil, time: rel), gen: g) {
-                    reader.cancelReading()
-                    return
+            keepRunning = autoreleasepool {
+                guard let (reader, output) = makeReader(asset: asset, track: track, format: fmt) else {
+                    finishDecode(gen: g)
+                    return false
                 }
+                defer { if reader.status == .reading { reader.cancelReading() } }
+                var firstPTS: Double?
+                var lastRel = baseTime
+                while true {
+                    if !isCurrent(g) { return false }
+                    var ended = false
+                    var aborted = false
+                    autoreleasepool {
+                        guard let sample = output.copyNextSampleBuffer() else {
+                            ended = true
+                            return
+                        }
+                        guard let pb = CMSampleBufferGetImageBuffer(sample) else { return }
+                        var pts = CMTimeGetSeconds(CMSampleBufferGetOutputPresentationTimeStamp(sample))
+                        if !pts.isFinite { pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample)) }
+                        if firstPTS == nil { firstPTS = pts.isFinite ? pts : 0 }
+                        let rel = baseTime + ((pts.isFinite ? pts : (firstPTS ?? 0)) - (firstPTS ?? 0))
+                        lastRel = max(lastRel, rel)
+                        if !enqueue(QueuedFrame(color: pb, alpha: nil, time: rel), gen: g) {
+                            aborted = true
+                        }
+                    }
+                    if ended { break }
+                    if aborted { return false }
+                }
+                if !loop {
+                    finishDecode(gen: g)
+                    return false
+                }
+                let step = clipDuration > 0 ? clipDuration : max(0.04, lastRel - baseTime + 1.0 / 24.0)
+                baseTime += step
+                return true
             }
-            if !loop { finishDecode(gen: g); return }
-            let step = clipDuration > 0 ? clipDuration : max(0.04, lastRel - baseTime + 1.0 / 24.0)
-            baseTime += step
         }
     }
 
     private func decodeLoopTwoStream(colorURL: URL, alphaURL: URL, loop: Bool, gen g: Int) {
         let fmt = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        guard let (cAsset, cTrack, cDur) = loadTrack(colorURL),
+              let (aAsset, aTrack, aDur) = loadTrack(alphaURL) else {
+            finishDecode(gen: g)
+            return
+        }
+        let clipDuration = cDur > 0 ? cDur : aDur
+        cond.lock()
+        if gen == g { duration = clipDuration }
+        cond.unlock()
         var baseTime = 0.0
-        var clipDuration = 0.0
-        while true {
+        var keepRunning = true
+        while keepRunning {
             if !isCurrent(g) { return }
-            guard let (cReader, cOut, cDur) = makeReader(colorURL, format: fmt),
-                  let (aReader, aOut, aDur) = makeReader(alphaURL, format: fmt) else {
-                finishDecode(gen: g)
-                return
-            }
-            if clipDuration == 0 {
-                clipDuration = cDur > 0 ? cDur : aDur
-                cond.lock()
-                if gen == g { duration = clipDuration }
-                cond.unlock()
-            }
-            var firstPTS: Double?
-            var lastRel = baseTime
-            while true {
-                if !isCurrent(g) { cReader.cancelReading(); aReader.cancelReading(); return }
-                guard let cSample = cOut.copyNextSampleBuffer(),
-                      let aSample = aOut.copyNextSampleBuffer() else { break }
-                guard let cpb = CMSampleBufferGetImageBuffer(cSample),
-                      let apb = CMSampleBufferGetImageBuffer(aSample) else { continue }
-                var pts = CMTimeGetSeconds(CMSampleBufferGetOutputPresentationTimeStamp(cSample))
-                if !pts.isFinite { pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(cSample)) }
-                if firstPTS == nil { firstPTS = pts.isFinite ? pts : 0 }
-                let rel = baseTime + ((pts.isFinite ? pts : (firstPTS ?? 0)) - (firstPTS ?? 0))
-                lastRel = max(lastRel, rel)
-                if !enqueue(QueuedFrame(color: cpb, alpha: apb, time: rel), gen: g) {
-                    cReader.cancelReading(); aReader.cancelReading()
-                    return
+            keepRunning = autoreleasepool {
+                guard let (cReader, cOut) = makeReader(asset: cAsset, track: cTrack, format: fmt),
+                      let (aReader, aOut) = makeReader(asset: aAsset, track: aTrack, format: fmt) else {
+                    finishDecode(gen: g)
+                    return false
                 }
+                defer {
+                    if cReader.status == .reading { cReader.cancelReading() }
+                    if aReader.status == .reading { aReader.cancelReading() }
+                }
+                var firstPTS: Double?
+                var lastRel = baseTime
+                while true {
+                    if !isCurrent(g) { return false }
+                    var ended = false
+                    var aborted = false
+                    autoreleasepool {
+                        guard let cSample = cOut.copyNextSampleBuffer(),
+                              let aSample = aOut.copyNextSampleBuffer() else {
+                            ended = true
+                            return
+                        }
+                        guard let cpb = CMSampleBufferGetImageBuffer(cSample),
+                              let apb = CMSampleBufferGetImageBuffer(aSample) else { return }
+                        var pts = CMTimeGetSeconds(CMSampleBufferGetOutputPresentationTimeStamp(cSample))
+                        if !pts.isFinite { pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(cSample)) }
+                        if firstPTS == nil { firstPTS = pts.isFinite ? pts : 0 }
+                        let rel = baseTime + ((pts.isFinite ? pts : (firstPTS ?? 0)) - (firstPTS ?? 0))
+                        lastRel = max(lastRel, rel)
+                        if !enqueue(QueuedFrame(color: cpb, alpha: apb, time: rel), gen: g) {
+                            aborted = true
+                        }
+                    }
+                    if ended { break }
+                    if aborted { return false }
+                }
+                if !loop {
+                    finishDecode(gen: g)
+                    return false
+                }
+                let step = clipDuration > 0 ? clipDuration : max(0.04, lastRel - baseTime + 1.0 / 24.0)
+                baseTime += step
+                return true
             }
-            if !loop { finishDecode(gen: g); return }
-            let step = clipDuration > 0 ? clipDuration : max(0.04, lastRel - baseTime + 1.0 / 24.0)
-            baseTime += step
         }
     }
 
-    func tick() {
+    func tick(lead: TimeInterval = 0) {
         cond.lock()
         if paused || !active || gen == 0 {
             cond.unlock()
@@ -340,7 +440,7 @@ final class TransparentVideoPlayer: NSObject {
             frames.removeFirst()
         }
         var toDraw = pending
-        if toDraw == nil, let f = frames.first, f.time <= elapsed + 0.004 {
+        if toDraw == nil, let f = frames.first, f.time <= elapsed + lead + 0.004 {
             pending = f
             frames.removeFirst()
             lastConsumedTime = f.time
@@ -358,7 +458,7 @@ final class TransparentVideoPlayer: NSObject {
             active = false
             onEnded = nil
             cond.unlock()
-            onActiveChange?(false)
+            stopDisplayLink()
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
                 self.cond.lock()
@@ -416,6 +516,8 @@ final class TransparentVideoPlayer: NSObject {
             let keep = (cy, cuv, ca, frame.color, aBuf)
             cb.addCompletedHandler { _ in withExtendedLifetime(keep) {} }
             cb.commit()
+            renderedFrames += 1
+            if renderedFrames % 120 == 0 { CVMetalTextureCacheFlush(cache, 0) }
             return true
         }
 
@@ -436,6 +538,8 @@ final class TransparentVideoPlayer: NSObject {
         let keep = (ctex, frame.color)
         cb.addCompletedHandler { _ in withExtendedLifetime(keep) {} }
         cb.commit()
+        renderedFrames += 1
+        if renderedFrames % 120 == 0 { CVMetalTextureCacheFlush(cache, 0) }
         return true
     }
 }

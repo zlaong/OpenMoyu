@@ -119,6 +119,9 @@ final class PetController: NSObject, ObservableObject {
     var dismissedResultIds = Set<String>()
     var avatarCache: [String: NSImage] = [:]
     var doneDedup: [String: Double] = [:]
+    private var localServiceCache: ServerInfo?
+    private var localServiceCacheAt: Double = 0
+    private var lastMouseCheckAt: Double = 0
 
     var sseConnected = false
     var syncedOnce = false
@@ -148,8 +151,6 @@ final class PetController: NSObject, ObservableObject {
     var lastPublishKey: String = ""
     var lastPublishAt: Double = 0
     @Published var lastState: RuntimeState?
-    var lastMenuKey: String = ""
-    var trayMenu: NSMenu?
     var menuPanel: MenuPanelWindow?
     var menuPanelHiddenAt: Double = 0
 
@@ -160,6 +161,8 @@ final class PetController: NSObject, ObservableObject {
     var hibernateWorkItem: DispatchWorkItem?
     var sleepStarted = false
     var autoHidden = false
+    private var cachedLoginAtStartup = false
+    private var loginStatusRefreshing = false
 
     private override init() {
         super.init()
@@ -199,6 +202,7 @@ final class PetController: NSObject, ObservableObject {
         sseTask = Task { @MainActor in
             await runEventStream()
         }
+        refreshLoginStatusAsync()
         updateSettingsSnapshot()
         publishState(force: true)
     }
@@ -242,21 +246,29 @@ final class PetController: NSObject, ObservableObject {
         let password: String
     }
 
-    func localServiceInfo() -> ServerInfo? {
+    func localServiceInfo(force: Bool = false) -> ServerInfo? {
+        let now = nowSec()
+        if !force, localServiceCacheAt > 0, now - localServiceCacheAt < 5 {
+            return localServiceCache
+        }
         let home = FileManager.default.homeDirectoryForCurrentUser
         let files = [
             home.appendingPathComponent(".local/state/opencode/service.json"),
             home.appendingPathComponent(".config/opencode/service.json"),
         ]
+        var found: ServerInfo?
         for file in files {
             guard let data = try? Data(contentsOf: file),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let password = obj["password"] as? String else { continue }
             var url = (obj["url"] as? String) ?? "http://127.0.0.1:4096"
             while url.hasSuffix("/") { url.removeLast() }
-            return ServerInfo(url: url, password: password)
+            found = ServerInfo(url: url, password: password)
+            break
         }
-        return nil
+        localServiceCache = found
+        localServiceCacheAt = now
+        return found
     }
 
     func currentServer() throws -> ServerInfo {
@@ -279,6 +291,7 @@ final class PetController: NSObject, ObservableObject {
     }
 
     func restartConnection() {
+        localServiceCacheAt = 0
         sseTask?.cancel()
         sseTask = nil
         sseConnected = false
@@ -876,6 +889,8 @@ final class PetController: NSObject, ObservableObject {
         default:
             break
         }
+        // 流式逐字事件只更新时间戳，交给 0.25s tick 统一刷新，避免主线程高频重算状态
+        if type == "session.reasoning.delta" || type == "session.text.delta" { return }
         publishState()
     }
 
@@ -1709,7 +1724,24 @@ final class PetController: NSObject, ObservableObject {
     }
 
     func isLoginAtStartup() -> Bool {
-        SMAppService.mainApp.status == .enabled
+        cachedLoginAtStartup
+    }
+
+    /// SMAppService.status 是同步 XPC，系统负载高时会阻塞主线程；只在启动/修改设置后异步刷新
+    func refreshLoginStatusAsync() {
+        if loginStatusRefreshing { return }
+        loginStatusRefreshing = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let enabled = SMAppService.mainApp.status == .enabled
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.loginStatusRefreshing = false
+                if self.cachedLoginAtStartup != enabled {
+                    self.cachedLoginAtStartup = enabled
+                    self.updateSettingsSnapshot()
+                }
+            }
+        }
     }
 
     func setLoginAtStartup(_ enabled: Bool) {
@@ -1719,6 +1751,8 @@ final class PetController: NSObject, ObservableObject {
         } catch {
             // 忽略失败
         }
+        cachedLoginAtStartup = enabled
+        refreshLoginStatusAsync()
         refreshTray(state: lastState)
         updateSettingsSnapshot()
     }
@@ -1839,13 +1873,22 @@ final class PetController: NSObject, ObservableObject {
 
     func installMouseMonitors() {
         globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved]) { [weak self] _ in
-            let loc = NSEvent.mouseLocation
-            Task { @MainActor in self?.updateMouseAtScreen(loc) }
+            self?.scheduleMouseCheck(NSEvent.mouseLocation)
         }
         localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved]) { [weak self] event in
-            let loc = NSEvent.mouseLocation
-            Task { @MainActor in self?.updateMouseAtScreen(loc) }
+            self?.scheduleMouseCheck(NSEvent.mouseLocation)
             return event
+        }
+    }
+
+    private func scheduleMouseCheck(_ loc: NSPoint) {
+        let now = nowSec()
+        guard now - lastMouseCheckAt >= 0.03 else { return }
+        lastMouseCheckAt = now
+        if Thread.isMainThread {
+            updateMouseAtScreen(loc)
+        } else {
+            DispatchQueue.main.async { [weak self] in self?.updateMouseAtScreen(loc) }
         }
     }
 
@@ -1897,10 +1940,22 @@ final class PetController: NSObject, ObservableObject {
         guard let p = menuPanel, p.isVisible else { return }
         menuPanelHiddenAt = nowSec()
         p.orderOut(nil)
+        // 面板隐藏后释放 SwiftUI 视图，停掉 @ObservedObject 刷新与 TimelineView 计时器
+        p.contentView = nil
+    }
+
+    private func installMenuPanelContent(_ panel: MenuPanelWindow) {
+        let hosting = NSHostingView(rootView: MenuPanelView(app: self))
+        hosting.frame = NSRect(x: 0, y: 0, width: 396, height: 480)
+        hosting.autoresizingMask = [.width, .height]
+        panel.contentView = hosting
     }
 
     func ensureMenuPanel() -> MenuPanelWindow {
-        if let p = menuPanel { return p }
+        if let p = menuPanel {
+            if p.contentView == nil { installMenuPanelContent(p) }
+            return p
+        }
         let panel = MenuPanelWindow(contentRect: NSRect(x: 0, y: 0, width: 396, height: 480), styleMask: [.borderless], backing: .buffered, defer: false)
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -1911,10 +1966,7 @@ final class PetController: NSObject, ObservableObject {
         panel.hidesOnDeactivate = true
         panel.becomesKeyOnlyIfNeeded = false
         panel.onResign = { [weak self] in self?.hideMenuPanel() }
-        let hosting = NSHostingView(rootView: MenuPanelView(app: self))
-        hosting.frame = NSRect(x: 0, y: 0, width: 396, height: 480)
-        hosting.autoresizingMask = [.width, .height]
-        panel.contentView = hosting
+        installMenuPanelContent(panel)
         menuPanel = panel
         return panel
     }
@@ -2049,8 +2101,6 @@ final class PetController: NSObject, ObservableObject {
         let label = moodLabels[mood] ?? "连接中"
         let shortLabel = menuBarLabels[mood] ?? "连接"
         let login = isLoginAtStartup()
-        let modelsLine = (st?.activeModels ?? []).map { $0.modelLabel.isEmpty ? $0.label : $0.modelLabel }.joined(separator: "、")
-        let menuKey = [label, st?.title ?? "", st?.model ?? "", st?.tool ?? "", "\(st?.activeModels.count ?? 0)", "\(st?.count ?? 0)", effectiveSkinId, config.skinMode, "\(config.petVisible && !autoHidden)", "\(config.alwaysOnTop)", "\(login)", modelsLine, config.tokenHubUrl, "\(config.idleSleepMinutes)"].joined(separator: "|")
         let title = " " + shortLabel
         if item.button?.title != title { item.button?.title = title }
         if menuBarMood != mood || menuBarTimer == nil {
@@ -2061,66 +2111,6 @@ final class PetController: NSObject, ObservableObject {
         let detail = (st?.title ?? "").isEmpty ? "" : " · " + shortTitle(st?.title ?? "", 40)
         let tip = "OpenMoyu · \(label)\(detail)" + ((st?.tool ?? "").isEmpty ? "" : " · \(st?.tool ?? "")")
         if item.button?.toolTip != tip { item.button?.toolTip = tip }
-        if menuKey == lastMenuKey { return }
-        lastMenuKey = menuKey
-
-        let menu = NSMenu()
-        func addHeader(_ text: String) {
-            let it = NSMenuItem(title: text, action: nil, keyEquivalent: "")
-            it.isEnabled = false
-            menu.addItem(it)
-        }
-        addHeader("OpenMoyu · \(label)")
-        if let t = st?.title, !t.isEmpty { addHeader("会话：\(shortTitle(t, 30))") }
-        if let m = st?.model, !m.isEmpty { addHeader("模型：\(m)") }
-        if let tool = st?.tool, !tool.isEmpty { addHeader("在做什么：\(shortTitle(tool, 30))") }
-        let skinLabel = skinTable[effectiveSkinId]?.label ?? effectiveSkinId
-        addHeader("形象：\(skinLabel)（\(config.skinMode == "auto" ? "自动" : "固定")）")
-        if !modelsLine.isEmpty { addHeader("活跃模型：\(shortTitle(modelsLine, 30))") }
-        menu.addItem(.separator())
-
-        let settingsItem = NSMenuItem(title: "设置…", action: #selector(openSettingsAction), keyEquivalent: "")
-        settingsItem.target = self
-        menu.addItem(settingsItem)
-
-        let hideShowTitle: String
-        if !config.petVisible { hideShowTitle = "显示桌面宠物" }
-        else if autoHidden { hideShowTitle = "唤醒桌面宠物" }
-        else { hideShowTitle = "隐藏桌面宠物" }
-        let hideShow = NSMenuItem(title: hideShowTitle, action: #selector(togglePetVisibleAction), keyEquivalent: "")
-        hideShow.target = self
-        menu.addItem(hideShow)
-
-        let topItem = NSMenuItem(title: "窗口置顶", action: #selector(toggleAlwaysOnTopAction), keyEquivalent: "")
-        topItem.target = self
-        topItem.state = config.alwaysOnTop ? .on : .off
-        menu.addItem(topItem)
-
-        let resetItem = NSMenuItem(title: "回到默认位置（右下角）", action: #selector(resetPositionAction), keyEquivalent: "")
-        resetItem.target = self
-        menu.addItem(resetItem)
-        menu.addItem(.separator())
-
-        if !config.tokenHubUrl.isEmpty {
-            let hub = NSMenuItem(title: "打开 Token Hub 看板", action: #selector(openTokenHubAction), keyEquivalent: "")
-            hub.target = self
-            menu.addItem(hub)
-        }
-
-        let loginItem = NSMenuItem(title: "开机自动启动", action: #selector(toggleLoginAction), keyEquivalent: "")
-        loginItem.target = self
-        loginItem.state = login ? .on : .off
-        menu.addItem(loginItem)
-
-        let refreshItem = NSMenuItem(title: "立即刷新状态", action: #selector(refreshNowAction), keyEquivalent: "")
-        refreshItem.target = self
-        menu.addItem(refreshItem)
-        menu.addItem(.separator())
-
-        let quit = NSMenuItem(title: "退出 OpenMoyu", action: #selector(quitAction), keyEquivalent: "")
-        quit.target = self
-        menu.addItem(quit)
-        trayMenu = menu
     }
 
     func shortTitle(_ s: String, _ max: Int) -> String {

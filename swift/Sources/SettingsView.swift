@@ -22,7 +22,6 @@ private struct ActionPreviewPlayer: NSViewRepresentable {
 
 private final class PreviewVideoNSView: NSView {
     private let player = TransparentVideoPlayer()
-    private var link: CADisplayLink?
     private var currentKey = ""
     private var currentCrop = CGRect(x: 0, y: 0, width: 1, height: 1)
     private var shouldPlay = false
@@ -34,22 +33,12 @@ private final class PreviewVideoNSView: NSView {
         layer?.backgroundColor = NSColor.clear.cgColor
         layer?.masksToBounds = true
         layer?.addSublayer(player.layer)
-        let l = self.displayLink(target: self, selector: #selector(onTick(_:)))
-        l.add(to: .main, forMode: .common)
-        l.isPaused = true
-        link = l
-        player.onActiveChange = { [weak self] active in
-            guard let self = self else { return }
-            let visible = self.window?.occlusionState.contains(.visible) ?? true
-            self.link?.isPaused = !(active && visible && self.shouldPlay)
-        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     deinit {
         observers.forEach { NotificationCenter.default.removeObserver($0) }
-        link?.invalidate()
         player.stop()
     }
 
@@ -87,10 +76,6 @@ private final class PreviewVideoNSView: NSView {
         guard b.width > 0, b.height > 0 else { return }
         let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         player.updateLayout(bounds: b, scale: backing, crop: currentCrop)
-    }
-
-    @objc private func onTick(_ link: CADisplayLink) {
-        player.tick()
     }
 
     private func syncPlaybackState() {
