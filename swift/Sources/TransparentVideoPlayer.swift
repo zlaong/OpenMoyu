@@ -42,6 +42,8 @@ final class TransparentVideoPlayer: NSObject {
     private var lastConsumedTime: Double = 0
     private var decodeDone = false
     private var paused = false
+    private var pausedAt: CFTimeInterval = 0
+    private var lastTickWall: CFTimeInterval = 0
     private var active = false
     private var onEnded: (() -> Void)?
 
@@ -255,6 +257,8 @@ final class TransparentVideoPlayer: NSObject {
         lastConsumedTime = 0
         decodeDone = false
         paused = false
+        pausedAt = 0
+        lastTickWall = 0
         active = true
         self.onEnded = onEnded
         cond.broadcast()
@@ -274,7 +278,10 @@ final class TransparentVideoPlayer: NSObject {
 
     func pause() {
         cond.lock()
-        paused = true
+        if !paused {
+            paused = true
+            if clockStarted && pausedAt == 0 { pausedAt = CACurrentMediaTime() }
+        }
         cond.unlock()
         stopDisplayLink()
     }
@@ -282,7 +289,16 @@ final class TransparentVideoPlayer: NSObject {
     func resume() {
         cond.lock()
         let shouldRun = active && !decodeDone
-        paused = false
+        if paused {
+            let now = CACurrentMediaTime()
+            if clockStarted && pausedAt > 0 {
+                // 暂停期间冻结时间线，恢复后从原位置继续，不再快进补播暂停期间累计的帧
+                clockStart += now - pausedAt
+            }
+            pausedAt = 0
+            lastTickWall = now
+            paused = false
+        }
         cond.unlock()
         if shouldRun { startDisplayLink() }
     }
@@ -294,6 +310,8 @@ final class TransparentVideoPlayer: NSObject {
         pending = nil
         active = false
         paused = true
+        pausedAt = 0
+        lastTickWall = 0
         onEnded = nil
         cond.broadcast()
         cond.unlock()
@@ -475,7 +493,12 @@ final class TransparentVideoPlayer: NSObject {
             if frames.isEmpty { cond.unlock(); return }
             clockStarted = true
             clockStart = now
+            lastTickWall = now
+        } else if lastTickWall > 0 && now - lastTickWall > 0.35 {
+            // 窗口被遮挡/系统挂起时显示链会停摆；恢复后把停摆时间从时间线里扣除，避免快进追帧
+            clockStart += now - lastTickWall
         }
+        lastTickWall = now
         let elapsed = now - clockStart
         // 落后时直接丢弃过期帧，只保留最新应显示的帧
         while frames.count >= 2 && frames[1].time <= elapsed + 0.001 {

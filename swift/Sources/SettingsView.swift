@@ -281,7 +281,7 @@ struct SettingsView: View {
                     .foregroundColor(selected ? brown : brown2)
                 Spacer(minLength: 0)
                 if selected {
-                    Image(systemName: "leaf.fill")
+                    Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundColor(leaf)
                 }
@@ -310,7 +310,7 @@ struct SettingsView: View {
     private var detailPane: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: "leaf.fill")
+                Image(systemName: tab.icon)
                     .font(.system(size: 13, weight: .bold))
                     .foregroundColor(leaf)
                 VStack(alignment: .leading, spacing: 2) {
@@ -929,10 +929,28 @@ struct SettingsView: View {
 
     // MARK: - 通用组件
 
+    private func cardIcon(_ title: String) -> String {
+        switch title {
+        case "启动与窗口": return "macwindow"
+        case "维护": return "wrench.and.screwdriver.fill"
+        case "选择角色": return "person.crop.circle.fill"
+        case "动作预览": return "play.rectangle.fill"
+        case "桌宠大小": return "arrow.up.left.and.arrow.down.right"
+        case "气泡透明度": return "bubble.left.fill"
+        case "空闲休眠": return "moon.zzz.fill"
+        case "显示与位置": return "eye.fill"
+        case "连接方式": return "network"
+        case "当前活跃模型": return "cpu"
+        case "OpenMoyu": return "info.circle.fill"
+        case "素材署名与许可": return "checkmark.seal.fill"
+        default: return "circle.fill"
+        }
+    }
+
     private func card<Content: View>(title: String, note: String = "", @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                Image(systemName: "leaf.fill").font(.system(size: 11, weight: .bold)).foregroundColor(leaf)
+                Image(systemName: cardIcon(title)).font(.system(size: 11, weight: .bold)).foregroundColor(leaf)
                 Text(title).font(.system(size: 13.5, weight: .heavy)).foregroundColor(brown)
                 Spacer(minLength: 0)
                 if !note.isEmpty {
