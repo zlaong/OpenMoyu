@@ -16,7 +16,7 @@ OpenMoyu 的界面代码为本项目自研，但桌宠角色动画使用第三�
 
 - 仓库：https://github.com/lokicorvus/crosspet
 - 授权：代码 MIT；角色立绘 **CC BY-NC-SA 4.0**（`characters/LICENSE.md`）。
-- 我们的使用方式：只使用角色立绘的动画衍生素材，不改动、不单独分发原立绘；公开分享衍生素材时必须署名并保持相同许可。
+- 我们的使用方式：使用角色立绘的动画衍生素材，以及 `characters/{claude,gpt,gemini,deepseek}/avatar.webp` 头像（放在 `assets/avatars/`，用于菜单栏面板与对话卡片头像）；公开分享这些素材时必须署名并保持相同许可。
 
 ## 3. dsh-pet / fish-pet / DeepWhale-Desktop（当前“鲸鱼娘”DeepSeek 形象）
 

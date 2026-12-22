@@ -30,7 +30,7 @@ compile_arch() {
     -swift-version 5 -O \
     -target "${arch}-apple-macos${MIN_MACOS}" \
     -sdk "$SDK" \
-    -framework AppKit -framework SwiftUI -framework AVFoundation -framework QuartzCore -framework CoreMedia \
+    -framework AppKit -framework SwiftUI -framework AVFoundation -framework QuartzCore -framework CoreMedia -framework Metal -framework CoreVideo \
     "${SOURCES[@]}" \
     -o "$out"
 }
@@ -49,6 +49,10 @@ fi
 cp "$ROOT/assets/icon/AppIcon.icns" "$OUT/Contents/Resources/AppIcon.icns"
 cp "$ROOT/assets/swift/skins.json" "$OUT/Contents/Resources/assets/swift/skins.json"
 cp -R "$ROOT/assets/swift/media" "$OUT/Contents/Resources/assets/swift/media"
+if [ -d "$ROOT/assets/avatars" ]; then
+  mkdir -p "$OUT/Contents/Resources/assets/avatars"
+  cp "$ROOT/assets/avatars/"*.png "$OUT/Contents/Resources/assets/avatars/"
+fi
 
 cat > "$OUT/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

@@ -48,15 +48,28 @@ final class PetController: NSObject, ObservableObject {
     var menuBarTimer: Timer?
     var menuBarMood: Mood?
     var petWindow: PetPanel?
-    let petView = PetView(frame: NSRect(x: 0, y: 0, width: 360, height: 300))
+    let petView = PetView(frame: NSRect(x: 0, y: 0, width: 416, height: 340))
     var settingsWindow: NSWindow?
     var globalMouseMonitor: Any?
     var localMouseMonitor: Any?
 
     // 网络 / 状态机
     struct SessionMeta { var title: String = "未命名会话"; var model: String = ""; var agent: String = ""; var parentID: String = "" }
-    struct OpenTool { var id: String; var name: String }
-    struct WaitInfo { var kind: String; var label: String; var detail: String; var at: Double }
+    struct OpenTool { var id: String; var name: String; var detail: String = "" }
+    struct WaitInfo {
+        var kind: String
+        var label: String
+        var detail: String
+        var at: Double
+        var requestId: String = ""
+        var formId: String = ""
+        var sessionID: String = ""
+        var actionLabel: String = ""
+        var resources: [String] = []
+        var message: String = ""
+        var title: String = ""
+        var fields: [FormFieldItem] = []
+    }
     final class Sig {
         var toolOpen: Int = 0
         var lastDelta: Double = 0
@@ -65,8 +78,10 @@ final class PetController: NSObject, ObservableObject {
         var openTools: [OpenTool] = []
         /// 最近一次工具名，用于收尾窗口内保留图标
         var lastToolName: String? = nil
+        var startedAt: Double = nowSec()
     }
-    struct ToolEvent { var name: String; var at: Double; var id: String = "" }
+    struct ToolEvent { var name: String; var at: Double; var id: String = ""; var detail: String = "" }
+    struct StepEvent { var id: String; var name: String; var detail: String; var at: Double; var status: String }
 
     let T_TICK: Double = 0.25
     let T_STABLE: Double = 1.2
@@ -97,6 +112,11 @@ final class PetController: NSObject, ObservableObject {
     var awaitingInfo: [String: WaitInfo] = [:]
     var sigs: [String: Sig] = [:]
     var toolStats: [String: [ToolEvent]] = [:]
+    var sessionSteps: [String: [StepEvent]] = [:]
+    var pendingFailureDetail: [String: String] = [:]
+    var lastResult: CompletionNoticeItem?
+    var dismissedResultIds = Set<String>()
+    var avatarCache: [String: NSImage] = [:]
     var doneDedup: [String: Double] = [:]
 
     var sseConnected = false
@@ -134,11 +154,11 @@ final class PetController: NSObject, ObservableObject {
 
     // 播放器
     var clipGen = 0
-    var currentPlayer: AVPlayer?
-    var clipObserver: NSObjectProtocol?
     var sleepWorkItem: DispatchWorkItem?
     var rollWorkItem: DispatchWorkItem?
+    var hibernateWorkItem: DispatchWorkItem?
     var sleepStarted = false
+    var autoHidden = false
 
     private override init() {
         super.init()
@@ -211,6 +231,7 @@ final class PetController: NSObject, ObservableObject {
         if manifest.skins[config.skinId] == nil { config.skinId = "deepseek" }
         config.scale = min(1.8, max(0.6, config.scale))
         config.bubbleOpacity = min(1.0, max(0.3, config.bubbleOpacity))
+        config.idleSleepMinutes = min(120, max(0, config.idleSleepMinutes))
         saveConfig()
     }
 
@@ -268,6 +289,8 @@ final class PetController: NSObject, ObservableObject {
         awaitingInfo.removeAll()
         sigs.removeAll()
         toolStats.removeAll()
+        sessionSteps.removeAll()
+        pendingFailureDetail.removeAll()
         doneDedup.removeAll()
         curTier = nil
         cand = nil
@@ -322,6 +345,29 @@ final class PetController: NSObject, ObservableObject {
         return try JSONSerialization.jsonObject(with: data)
     }
 
+    func ocPost(_ path: String, body: [String: Any]? = nil, timeout: Double = 5) async throws -> Any? {
+        let server = try currentServer()
+        guard let url = URL(string: server.url + path) else { throw NSError(domain: "OpenCode", code: -1) }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = timeout
+        req.setValue("application/json", forHTTPHeaderField: "accept")
+        req.setValue("application/json", forHTTPHeaderField: "content-type")
+        req.setValue(authHeader(password: server.password), forHTTPHeaderField: "Authorization")
+        if let body = body {
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse, http.statusCode == 200 || http.statusCode == 204 else {
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
+            let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let suffix = text.isEmpty ? "" : " \(String(text.prefix(120)))"
+            throw NSError(domain: "OpenCode", code: code, userInfo: [NSLocalizedDescriptionKey: "HTTP \(code)\(suffix)"])
+        }
+        if data.isEmpty || http.statusCode == 204 { return nil }
+        return try? JSONSerialization.jsonObject(with: data)
+    }
+
     func markOk() {
         connectErrors = 0
         offlineError = nil
@@ -337,6 +383,8 @@ final class PetController: NSObject, ObservableObject {
             awaitingInfo.removeAll()
             sigs.removeAll()
             toolStats.removeAll()
+            sessionSteps.removeAll()
+            pendingFailureDetail.removeAll()
             curTier = nil
             cand = nil
             pending = nil
@@ -387,6 +435,39 @@ final class PetController: NSObject, ObservableObject {
         return original
     }
 
+    func toolInputDetail(_ name: String, _ input: Any?) -> String {
+        guard let dict = input as? [String: Any] else { return "" }
+        let keys = ["filePath", "file_path", "path", "file", "target", "url", "command", "cmd", "pattern", "query", "description", "prompt", "title"]
+        for k in keys {
+            if let v = dict[k] as? String, !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return shortText(v, 52)
+            }
+        }
+        if let code = dict["code"] as? String, !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let first = code.split(separator: "\n").first.map(String.init) ?? code
+            return shortText(first, 52)
+        }
+        return ""
+    }
+
+    func extractErrorDetail(_ err: Any?) -> String {
+        if let s = err as? String { return shortText(s, 70) }
+        if let d = err as? [String: Any] {
+            for key in ["message", "reason", "name"] {
+                if let v = d[key] as? String, !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return shortText(v, 70)
+                }
+            }
+            if let nested = d["data"] as? [String: Any], let m = nested["message"] as? String, !m.isEmpty {
+                return shortText(m, 70)
+            }
+            if let nested = d["error"] as? [String: Any], let m = nested["message"] as? String, !m.isEmpty {
+                return shortText(m, 70)
+            }
+        }
+        return ""
+    }
+
     let permissionActions: [String: String] = [
         "shell": "跑命令", "bash": "跑命令", "execute": "执行", "edit": "改文件", "write": "写文件",
         "apply_patch": "改文件", "read": "读文件", "webfetch": "读网页", "websearch": "搜网页",
@@ -396,25 +477,80 @@ final class PetController: NSObject, ObservableObject {
     func permissionWaitInfo(_ data: [String: Any], now: Double) -> WaitInfo {
         let action = (data["action"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let actionLabel = permissionActions[action.lowercased()] ?? (action.isEmpty ? "确认操作" : action)
-        let resources = ((data["resources"] as? [Any]) ?? []).compactMap { $0 as? String }.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.prefix(2).map { shortText($0, 32) }
-        let message = shortText(data["message"], 40)
-        let detail = ([actionLabel] + resources.map { $0 } + (message.isEmpty ? [] : [message])).joined(separator: " · ")
-        return WaitInfo(kind: "permission", label: "等你确认：\(actionLabel)", detail: detail, at: now)
+        let rawResources = ((data["resources"] as? [Any]) ?? []).compactMap { $0 as? String }.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let resources = rawResources.prefix(4).map { shortText($0, 70) }
+        let message = shortText(data["message"], 80)
+        let detail = ([actionLabel] + rawResources.prefix(2).map { shortText($0, 32) } + (message.isEmpty ? [] : [shortText(message, 40)])).joined(separator: " · ")
+        return WaitInfo(
+            kind: "permission",
+            label: "等你确认：\(actionLabel)",
+            detail: detail,
+            at: now,
+            requestId: (data["id"] as? String) ?? "",
+            sessionID: (data["sessionID"] as? String) ?? "",
+            actionLabel: actionLabel,
+            resources: Array(resources),
+            message: message
+        )
     }
 
-    func formWaitInfo(_ form: [String: Any], now: Double) -> WaitInfo {
+    func sanitizeFormFields(_ fields: Any?) -> [FormFieldItem] {
+        guard let rawList = fields as? [[String: Any]] else { return [] }
+        var out: [FormFieldItem] = []
+        for f in rawList.prefix(6) {
+            if (f["hidden"] as? Bool) == true { continue }
+            let key = (f["key"] as? String) ?? ""
+            let type = (f["type"] as? String) ?? "string"
+            let title = (f["title"] as? String) ?? key
+            let desc = (f["description"] as? String) ?? ""
+            let required = (f["required"] as? Bool) ?? false
+            let placeholder = (f["placeholder"] as? String) ?? ""
+            let custom = (f["custom"] as? Bool) ?? false
+            let url = type == "external" ? ((f["url"] as? String) ?? "") : ""
+            var options: [FormFieldOption] = []
+            if let rawOpts = f["options"] as? [[String: Any]] {
+                for o in rawOpts.prefix(10) {
+                    guard let ov = o["value"].map({ "\($0)" }) else { continue }
+                    let label = (o["label"] as? String) ?? ov
+                    let detail = (o["description"] as? String) ?? ""
+                    options.append(FormFieldOption(value: ov, label: label, detail: detail))
+                }
+            }
+            out.append(FormFieldItem(key: key, type: type, title: title, detail: desc, required: required, placeholder: placeholder, custom: custom, url: url, options: options))
+        }
+        return out
+    }
+
+    func formWaitInfo(_ form: [String: Any], fallbackSid: String = "", now: Double) -> WaitInfo {
         let rawTitle = (form["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let title = shortText(rawTitle.isEmpty ? "回答提问" : rawTitle, 12)
-        let fields = (form["fields"] as? [[String: Any]]) ?? []
-        let labels = fields.compactMap { $0["title"] as? String ?? $0["label"] as? String ?? $0["key"] as? String }.prefix(3)
+        let fields = sanitizeFormFields(form["fields"])
+        let labels = fields.map { $0.title.isEmpty ? $0.key : $0.title }.prefix(3)
         let detailParts = [shortText(rawTitle, 60), labels.isEmpty ? "" : "需填写：\(labels.joined(separator: "、"))"].filter { !$0.isEmpty }
-        return WaitInfo(kind: "form", label: "等你回答：\(title)", detail: detailParts.joined(separator: " · "), at: now)
+        let formSid = (form["sessionID"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? fallbackSid
+        return WaitInfo(
+            kind: "form",
+            label: "等你回答：\(title)",
+            detail: detailParts.joined(separator: " · "),
+            at: now,
+            formId: (form["id"] as? String) ?? "",
+            sessionID: formSid,
+            title: rawTitle.isEmpty ? "回答提问" : rawTitle,
+            fields: fields
+        )
     }
 
     func setAwaiting(_ sid: String, _ info: WaitInfo) {
+        let prev = awaitingInfo[sid]
+        let same = prev != nil && (
+            (info.kind == "permission" && !info.requestId.isEmpty && prev?.requestId == info.requestId) ||
+            (info.kind == "form" && !info.formId.isEmpty && prev?.formId == info.formId)
+        )
+        var next = info
+        if same, let prevAt = prev?.at, prevAt > 0 { next.at = prevAt }
         awaitingInfo.removeValue(forKey: sid)
         awaitingSessions.insert(sid)
-        awaitingInfo[sid] = info
+        awaitingInfo[sid] = next
     }
 
     func clearAwaiting(_ sid: String) {
@@ -492,12 +628,23 @@ final class PetController: NSObject, ObservableObject {
                     let flist = froot?["data"] as? [[String: Any]] ?? []
                     for form in flist {
                         let fsid = (form["sessionID"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? sid
-                        waiting[fsid] = formWaitInfo(form, now: now)
+                        waiting[fsid] = formWaitInfo(form, fallbackSid: sid, now: now)
                     }
                 }
             }
-            awaitingSessions = Set(waiting.keys)
-            awaitingInfo = waiting
+            let prevAwaiting = awaitingInfo
+            awaitingSessions.removeAll()
+            awaitingInfo.removeAll()
+            for (sid, info) in waiting {
+                var next = info
+                if let p = prevAwaiting[sid], p.kind == info.kind,
+                   ((info.kind == "permission" && !info.requestId.isEmpty && p.requestId == info.requestId) ||
+                    (info.kind == "form" && !info.formId.isEmpty && p.formId == info.formId)),
+                   p.at > 0 {
+                    next.at = p.at
+                }
+                setAwaiting(sid, next)
+            }
             lastSyncOk = now
             syncedOnce = true
             if force { publishState(force: true) }
@@ -579,7 +726,7 @@ final class PetController: NSObject, ObservableObject {
             let form = d["form"] as? [String: Any] ?? [:]
             let sid = (form["sessionID"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (d["sessionID"] as? String)
             if let sid = sid {
-                setAwaiting(sid, formWaitInfo(form, now: now))
+                setAwaiting(sid, formWaitInfo(form, fallbackSid: sid, now: now))
                 running.insert(sid)
                 _ = ensureSig(sid)
                 lastAnyActivity = now
@@ -588,9 +735,22 @@ final class PetController: NSObject, ObservableObject {
             }
             return
         }
-        if type == "permission.replied" || type == "form.replied" || type == "form.cancelled" {
+        if type == "permission.replied" {
             if let sid = d["sessionID"] as? String {
-                clearAwaiting(sid)
+                let info = awaitingInfo[sid]
+                let rid = (d["requestID"] as? String) ?? ""
+                if info == nil || info?.kind != "permission" || rid.isEmpty || info?.requestId == rid { clearAwaiting(sid) }
+                publishState(force: true)
+            }
+            return
+        }
+        if type == "form.replied" || type == "form.cancelled" {
+            let form = d["form"] as? [String: Any]
+            let sid = (d["sessionID"] as? String) ?? (form?["sessionID"] as? String)
+            if let sid = sid {
+                let info = awaitingInfo[sid]
+                let fid = (d["formID"] as? String) ?? (d["formId"] as? String) ?? (d["id"] as? String) ?? (form?["id"] as? String) ?? ""
+                if info == nil || info?.kind != "form" || fid.isEmpty || info?.formId == fid { clearAwaiting(sid) }
                 publishState(force: true)
             }
             return
@@ -598,8 +758,17 @@ final class PetController: NSObject, ObservableObject {
         guard workTypes.contains(type) else { return }
         guard let sid = d["sessionID"] as? String else { return }
         if type == "session.execution.started" {
+            let wasRunning = running.contains(sid)
             running.insert(sid)
-            _ = ensureSig(sid)
+            let s = ensureSig(sid)
+            if !wasRunning {
+                s.startedAt = now
+                s.openTools.removeAll()
+                s.toolOpen = 0
+                s.lastToolName = nil
+                sessionSteps.removeValue(forKey: sid)
+                pendingFailureDetail.removeValue(forKey: sid)
+            }
             lastAnyActivity = now
             updateLastActive(sid)
             return
@@ -607,6 +776,12 @@ final class PetController: NSObject, ObservableObject {
         if type == "session.execution.succeeded" || type == "session.execution.failed" {
             let ok = type == "session.execution.succeeded"
             let wasActive = running.contains(sid) || sigs[sid] != nil
+            if ok {
+                pendingFailureDetail.removeValue(forKey: sid)
+            } else {
+                let errText = extractErrorDetail(d["error"])
+                if !errText.isEmpty { pendingFailureDetail[sid] = errText }
+            }
             running.remove(sid)
             clearAwaiting(sid)
             if wasActive {
@@ -620,10 +795,22 @@ final class PetController: NSObject, ObservableObject {
             clearAwaiting(sid)
             sigs.removeValue(forKey: sid)
             toolStats.removeValue(forKey: sid)
+            sessionSteps.removeValue(forKey: sid)
+            pendingFailureDetail.removeValue(forKey: sid)
+            publishState(force: true)
             return
         }
+        let wasRunning = running.contains(sid)
         running.insert(sid)
         let s = ensureSig(sid)
+        if !wasRunning {
+            s.startedAt = now
+            s.openTools.removeAll()
+            s.toolOpen = 0
+            s.lastToolName = nil
+            sessionSteps.removeValue(forKey: sid)
+            pendingFailureDetail.removeValue(forKey: sid)
+        }
         lastAnyActivity = now
         updateLastActive(sid)
         switch type {
@@ -638,20 +825,32 @@ final class PetController: NSObject, ObservableObject {
             var list = toolStats[sid] ?? []
             list.append(ToolEvent(name: name, at: now, id: id))
             toolStats[sid] = Array(list.suffix(30))
+            var steps = sessionSteps[sid] ?? []
+            steps.append(StepEvent(id: id, name: name, detail: "", at: now, status: "open"))
+            sessionSteps[sid] = Array(steps.suffix(6))
         case "session.tool.called":
             let id = d["id"] as? String ?? ""
             if let idx = s.openTools.firstIndex(where: { $0.id == id }) {
                 let target = effectiveToolName(s.openTools[idx].name, d["input"])
+                let detail = toolInputDetail(target, d["input"])
                 if target != s.openTools[idx].name {
                     s.openTools[idx].name = target
                     if idx == s.openTools.count - 1 { s.lastToolName = target }
-                    if var list = toolStats[sid], let li = list.lastIndex(where: { $0.id == id }) {
-                        list[li].name = target
-                        toolStats[sid] = list
-                    }
+                }
+                s.openTools[idx].detail = detail
+                if var list = toolStats[sid], let li = list.lastIndex(where: { $0.id == id }) {
+                    list[li].name = target
+                    list[li].detail = detail
+                    toolStats[sid] = list
+                }
+                if var steps = sessionSteps[sid], let si = steps.lastIndex(where: { $0.id == id }) {
+                    steps[si].name = target
+                    steps[si].detail = detail
+                    sessionSteps[sid] = steps
                 }
             }
         case "session.tool.success", "session.tool.failed":
+            let ok = type == "session.tool.success"
             let id = d["id"] as? String ?? ""
             var removed: OpenTool?
             if let idx = s.openTools.firstIndex(where: { $0.id == id }) {
@@ -662,6 +861,17 @@ final class PetController: NSObject, ObservableObject {
             if let r = removed { s.lastToolName = r.name }
             s.toolOpen = s.openTools.count
             s.lastToolEnd = now
+            if var steps = sessionSteps[sid] {
+                if let si = steps.lastIndex(where: { $0.id == id }) ?? steps.lastIndex(where: { $0.status == "open" }) {
+                    steps[si].status = ok ? "done" : "failed"
+                    steps[si].at = now
+                    sessionSteps[sid] = steps
+                }
+            }
+            if !ok {
+                let errText = extractErrorDetail(d["error"])
+                if !errText.isEmpty { pendingFailureDetail[sid] = errText }
+            }
         default:
             break
         }
@@ -848,6 +1058,24 @@ final class PetController: NSObject, ObservableObject {
             lastActiveTitle = meta.title
             lastActiveModel = meta.model
         }
+        if !isChildSession(sid) {
+            let s = sigs[sid]
+            let steps = sessionSteps[sid] ?? []
+            let durationMs = (s?.startedAt ?? 0) > 0 ? max(0, (now - (s?.startedAt ?? now)) * 1000) : 0
+            let skin = skinForModel(meta.model) ?? effectiveSkinId
+            lastResult = CompletionNoticeItem(
+                id: "\(sid):\(Int(now * 1000))",
+                kind: ok ? "success" : "error",
+                sessionTitle: meta.title.isEmpty ? (lastActiveTitle.isEmpty ? "未命名对话" : lastActiveTitle) : meta.title,
+                skinId: skin,
+                at: now,
+                durationMs: durationMs,
+                steps: steps.count,
+                detail: ok ? "" : (pendingFailureDetail[sid] ?? "执行失败")
+            )
+        }
+        pendingFailureDetail.removeValue(forKey: sid)
+        sessionSteps.removeValue(forKey: sid)
         if running.isEmpty && atomic == nil {
             atomic = (kind: ok ? .success : .error, start: now, sid: sid)
             curTier = nil
@@ -855,6 +1083,115 @@ final class PetController: NSObject, ObservableObject {
             pending = nil
             clipStart = now
         }
+    }
+
+    func buildWaitingItems(now: Double) -> [PendingWaitItem] {
+        var items: [PendingWaitItem] = []
+        for (sid, info) in awaitingInfo {
+            let meta = metaFor(sid)
+            let skin = skinForModel(meta.model) ?? effectiveSkinId
+            let sessionTitle = meta.title.isEmpty ? (lastActiveTitle.isEmpty ? "未命名对话" : lastActiveTitle) : meta.title
+            let itemId = info.kind == "form" ? "f:\((info.formId.isEmpty ? sid : info.formId))" : "p:\((info.requestId.isEmpty ? sid : info.requestId))"
+            items.append(PendingWaitItem(
+                id: itemId,
+                kind: info.kind == "form" ? "question" : "permission",
+                sessionId: sid,
+                requestId: info.requestId,
+                formId: info.formId,
+                sessionTitle: sessionTitle,
+                skinId: skin,
+                at: info.at > 0 ? info.at : now,
+                actionLabel: info.actionLabel,
+                resources: info.resources,
+                message: info.message,
+                title: info.title,
+                fields: info.fields
+            ))
+        }
+        return items.sorted { $0.at < $1.at }
+    }
+
+    func buildSessionProgress(_ actives: [(sid: String, title: String, model: String, agent: String, at: Double)], now: Double) -> [ActiveSessionProgress] {
+        return actives.prefix(5).map { item in
+            let sid = item.sid
+            let sg = sigs[sid]
+            let waitInfo = awaitingInfo[sid]
+            let tier: Mood = awaitingSessions.contains(sid) ? .waiting : (derivedTier(sid, now: now) ?? .thinking)
+            let skin = skinForModel(item.model) ?? effectiveSkinId
+            let doneSteps: [SessionStepInfo] = (sessionSteps[sid] ?? [])
+                .filter { $0.status != "open" }
+                .suffix(2)
+                .enumerated()
+                .map { idx, e in
+                    SessionStepInfo(
+                        id: "\(e.id)-done-\(idx)",
+                        state: "done",
+                        name: e.name,
+                        label: toolDisplayLabel(e.name),
+                        detail: e.detail,
+                        mono: !e.detail.isEmpty,
+                        failed: e.status == "failed",
+                        colorHex: "#5fbf9c"
+                    )
+                }
+            let activeStep: SessionStepInfo
+            if let w = waitInfo, tier == .waiting {
+                if w.kind == "permission" {
+                    let res = w.resources.first ?? ""
+                    activeStep = SessionStepInfo(
+                        id: "active-wait", state: "active", name: "await-confirm", label: "等你确认",
+                        detail: [w.actionLabel, res].filter { !$0.isEmpty }.joined(separator: " "),
+                        mono: !res.isEmpty, colorHex: "#e9b949"
+                    )
+                } else {
+                    activeStep = SessionStepInfo(
+                        id: "active-wait", state: "active", name: "await-answer", label: "等你回答",
+                        detail: w.title.isEmpty ? "回答提问" : w.title,
+                        mono: false, colorHex: "#e9b949"
+                    )
+                }
+            } else if let open = sg?.openTools.last {
+                activeStep = SessionStepInfo(
+                    id: "active-tool-\(open.id)", state: "active", name: open.name, label: toolDisplayLabel(open.name),
+                    detail: open.detail, mono: !open.detail.isEmpty, colorHex: "#5fbf9c"
+                )
+            } else if tier == .result {
+                activeStep = SessionStepInfo(id: "active-result", state: "active", name: "result", label: "整理中", detail: "", mono: false, colorHex: "#5fbf9c")
+            } else if tier == .working {
+                activeStep = SessionStepInfo(id: "active-working", state: "active", name: "working", label: "干活中", detail: "", mono: false, colorHex: "#5fbf9c")
+            } else {
+                activeStep = SessionStepInfo(id: "active-thinking", state: "active", name: "thinking", label: "思考中", detail: "", mono: false, colorHex: "#9a82d6")
+            }
+            let statusLabel: String
+            if let w = waitInfo, tier == .waiting {
+                statusLabel = w.kind == "form" ? "等你回答" : "等你确认"
+            } else {
+                switch tier {
+                case .working: statusLabel = "干活中"
+                case .thinking: statusLabel = "思考中"
+                case .result: statusLabel = "整理中"
+                default: statusLabel = "等你"
+                }
+            }
+            return ActiveSessionProgress(
+                id: sid,
+                title: item.title.isEmpty ? "未命名对话" : item.title,
+                model: item.model,
+                agent: item.agent,
+                skinId: skin,
+                status: tier == .waiting ? "waiting" : tier.rawValue,
+                statusLabel: statusLabel,
+                startedAt: sg?.startedAt ?? now,
+                steps: doneSteps + [activeStep]
+            )
+        }
+    }
+
+    func visibleNotice(now: Double) -> CompletionNoticeItem? {
+        guard let n = lastResult else { return nil }
+        if dismissedResultIds.contains(n.id) { return nil }
+        if now - n.at > 15 * 60 { return nil }
+        return n
     }
 
     func buildState(now: Double) -> RuntimeState {
@@ -884,18 +1221,24 @@ final class PetController: NSObject, ObservableObject {
         let tasks = mood == .working ? activeTasks(actives) : []
         let wait = mood == .waiting ? latestWaitInfo() : nil
         let sessions = actives.prefix(4).map { SessionInfoItem(title: $0.title, model: $0.model, agent: $0.agent) }
-        return RuntimeState(
+        let waitingItems = buildWaitingItems(now: now)
+        let progressSessions = buildSessionProgress(actives, now: now)
+        let notice = visibleNotice(now: now)
+        let base = RuntimeState(
             mood: mood, count: actives.count, title: title, model: model, tool: tool, toolKey: toolKey, tasks: tasks,
             activeModels: activeModels, skinId: effectiveSkinId, skinMode: config.skinMode,
             scale: config.scale, bubbleOpacity: config.bubbleOpacity,
             since: moodSince, error: offline ? (offlineError ?? "连接失败") : nil, now: now,
-            waitLabel: wait?.label ?? "", waitDetail: wait?.detail ?? "", sessions: Array(sessions)
+            waitLabel: wait?.label ?? "", waitDetail: wait?.detail ?? "", sessions: Array(sessions),
+            waitingItems: waitingItems, progressSessions: progressSessions, notice: notice
         )
+        return base
     }
 
     @objc func tick() {
         let now = nowSec()
         for sid in sigs.keys where !running.contains(sid) { sigs.removeValue(forKey: sid) }
+        for sid in sessionSteps.keys where !running.contains(sid) && !awaitingSessions.contains(sid) { sessionSteps.removeValue(forKey: sid) }
         for (sid, list) in toolStats {
             let kept = list.filter { now - $0.at <= 90 }
             if kept.isEmpty { toolStats.removeValue(forKey: sid) } else { toolStats[sid] = kept }
@@ -965,11 +1308,19 @@ final class PetController: NSObject, ObservableObject {
         let now = nowSec()
         let st = buildState(now: now)
         let modelsKey = st.activeModels.map { "\($0.skinId):\($0.count)" }.joined(separator: ",")
-        let key = "\(st.mood.rawValue)|\(st.count)|\(st.title)|\(st.model)|\(st.tool ?? "")|\(modelsKey)|\(st.skinId)|\(st.skinMode)|\(st.scale)|\(st.since)|\(st.error ?? "")"
+        let waitKey = st.waitingItems.map { "\($0.id):\($0.at)" }.joined(separator: ",")
+        let sessionsKey = st.progressSessions.map { s in
+            "\(s.id):\(s.status):\(s.statusLabel):" + s.steps.map { "\($0.state):\($0.name):\($0.label):\($0.detail)" }.joined(separator: ",")
+        }.joined(separator: ";")
+        let noticeKey = st.notice?.id ?? ""
+        let key = "\(st.mood.rawValue)|\(st.count)|\(st.title)|\(st.model)|\(st.tool ?? "")|\(modelsKey)|\(st.skinId)|\(st.skinMode)|\(st.scale)|\(st.since)|\(st.error ?? "")|\(waitKey)|\(sessionsKey)|\(noticeKey)"
         if force || key != lastPublishKey || now - lastPublishAt > 1.0 {
             lastPublishKey = key
             lastPublishAt = now
             lastState = st
+            if autoHidden && Self.activeMoods.contains(st.mood) {
+                wakeFromHibernate(manual: false)
+            }
             petView.apply(state: st, manifest: manifest)
             refreshTray(state: st)
             updateSettingsSnapshot(state: st)
@@ -981,18 +1332,22 @@ final class PetController: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - 待机动作 / 睡眠 / 点击
+    static let activeMoods: Set<Mood> = [.working, .thinking, .result, .waiting, .success, .error]
+
+    // MARK: - 待机动作 / 睡眠 / 休眠退场
     func cancelIdleLife() {
         sleepWorkItem?.cancel()
         sleepWorkItem = nil
         rollWorkItem?.cancel()
         rollWorkItem = nil
+        hibernateWorkItem?.cancel()
+        hibernateWorkItem = nil
         sleepStarted = false
     }
 
     func scheduleIdleLife(state st: RuntimeState) {
-        guard st.mood == .idle, !sleepStarted else { return }
-        if rollWorkItem == nil {
+        guard st.mood == .idle, !autoHidden, config.petVisible else { return }
+        if !sleepStarted, rollWorkItem == nil {
             let work = DispatchWorkItem { [weak self] in
                 guard let self = self else { return }
                 self.rollWorkItem = nil
@@ -1003,11 +1358,11 @@ final class PetController: NSObject, ObservableObject {
             rollWorkItem = work
             DispatchQueue.main.asyncAfter(deadline: .now() + Double.random(in: 9...17), execute: work)
         }
-        if sleepWorkItem == nil {
+        if !sleepStarted, sleepWorkItem == nil {
             let work = DispatchWorkItem { [weak self] in
                 guard let self = self else { return }
                 self.sleepWorkItem = nil
-                guard let cur = self.lastState, cur.mood == .idle, !self.petView.dragging, let def = self.manifest.skins[self.effectiveSkinId] else { return }
+                guard let cur = self.lastState, cur.mood == .idle, !self.petView.dragging, self.config.petVisible, let def = self.manifest.skins[self.effectiveSkinId] else { return }
                 self.sleepStarted = true
                 if let start = def.clips.sleepStart, def.files[start] != nil {
                     self.playClip(start, loop: false) { [weak self] in
@@ -1021,6 +1376,71 @@ final class PetController: NSObject, ObservableObject {
             sleepWorkItem = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 90, execute: work)
         }
+        if hibernateWorkItem == nil, config.idleSleepMinutes > 0 {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self else { return }
+                self.hibernateWorkItem = nil
+                guard let cur = self.lastState, cur.mood == .idle, !self.petView.dragging, self.config.petVisible, !self.autoHidden else { return }
+                self.hibernatePet()
+            }
+            hibernateWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(config.idleSleepMinutes) * 60, execute: work)
+        }
+    }
+
+    func hibernatePet() {
+        guard config.petVisible, !autoHidden else { return }
+        autoHidden = true
+        cancelIdleLife()
+        petView.playLeaveTransition()
+        if let win = petWindow {
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.24
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                win.animator().alphaValue = 0
+            }, completionHandler: { [weak self, weak win] in
+                Task { @MainActor in
+                    guard let self = self, let win = win else { return }
+                    if self.autoHidden {
+                        win.orderOut(nil)
+                        self.petView.pauseVideo()
+                    }
+                    win.alphaValue = 1
+                }
+            })
+        }
+        lastPublishKey = ""
+        refreshTray(state: lastState)
+        updateSettingsSnapshot(state: lastState)
+    }
+
+    func wakeFromHibernate(manual: Bool) {
+        guard autoHidden else { return }
+        autoHidden = false
+        guard config.petVisible, let win = petWindow else {
+            refreshTray(state: lastState)
+            updateSettingsSnapshot(state: lastState)
+            return
+        }
+        win.alphaValue = 0
+        win.orderFrontRegardless()
+        petView.playEnterTransition()
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.28
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            win.animator().alphaValue = 1
+        }
+        if manual {
+            if let st = lastState {
+                if let def = manifest.skins[effectiveSkinId] {
+                    petView.playMoodClip(st.mood, def: def, force: true)
+                }
+                if st.mood == .idle { scheduleIdleLife(state: st) }
+            }
+        }
+        lastPublishKey = ""
+        refreshTray(state: lastState)
+        updateSettingsSnapshot(state: lastState)
     }
 
     func playRandomIdleAction() {
@@ -1102,32 +1522,13 @@ final class PetController: NSObject, ObservableObject {
               let rel = def.files[name], let url = mediaURL(rel) else { return }
         clipGen += 1
         let gen = clipGen
-        if let obs = clipObserver {
-            NotificationCenter.default.removeObserver(obs)
-            clipObserver = nil
+        var crop: CGRect?
+        if let arr = def.crops?[name], arr.count == 4 {
+            crop = CGRect(x: arr[0], y: arr[1], width: arr[2], height: arr[3])
         }
-        let item = AVPlayerItem(url: url)
-        let player = AVPlayer(playerItem: item)
-        player.isMuted = true
-        player.actionAtItemEnd = loop ? .none : .pause
-        currentPlayer = player
-        petView.presentPlayer(player)
-        player.play()
-        if loop {
-            clipObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self = self, self.clipGen == gen, let p = self.currentPlayer else { return }
-                    p.seek(to: .zero)
-                    p.play()
-                }
-            }
-        } else if let cb = onEnded {
-            clipObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self = self, self.clipGen == gen else { return }
-                    cb()
-                }
-            }
+        petView.playVideo(url: url, loop: loop, crop: crop) { [weak self] in
+            guard let self = self, self.clipGen == gen else { return }
+            onEnded?()
         }
     }
 
@@ -1223,17 +1624,49 @@ final class PetController: NSObject, ObservableObject {
         publishState(force: true)
     }
 
+    func setIdleSleepMinutes(_ minutes: Int) {
+        let v = min(120, max(0, minutes))
+        guard v != config.idleSleepMinutes else { return }
+        config.idleSleepMinutes = v
+        saveConfig()
+        if v == 0 && autoHidden {
+            wakeFromHibernate(manual: true)
+        } else if !autoHidden, let st = lastState {
+            cancelIdleLife()
+            if st.mood == .idle {
+                if let def = manifest.skins[effectiveSkinId] {
+                    petView.playMoodClip(.idle, def: def, force: true)
+                }
+                scheduleIdleLife(state: st)
+            }
+        }
+        updateSettingsSnapshot()
+    }
+
     func setPetVisible(_ visible: Bool) {
         config.petVisible = visible
         saveConfig()
+        autoHidden = false
         if visible {
-            petWindow?.orderFrontRegardless()
-            if let cur = lastState { petView.apply(state: cur, manifest: manifest) }
+            cancelIdleLife()
+            if let win = petWindow {
+                win.alphaValue = 1
+                win.orderFrontRegardless()
+                petView.playEnterTransition()
+            }
+            if let cur = lastState {
+                petView.apply(state: cur, manifest: manifest)
+                if let def = manifest.skins[effectiveSkinId] {
+                    petView.playMoodClip(cur.mood, def: def, force: true)
+                }
+                if cur.mood == .idle { scheduleIdleLife(state: cur) }
+            }
         } else {
             cancelIdleLife()
             petWindow?.orderOut(nil)
-            currentPlayer?.pause()
+            petView.pauseVideo()
         }
+        refreshTray(state: lastState)
         updateSettingsSnapshot()
     }
 
@@ -1280,7 +1713,8 @@ final class PetController: NSObject, ObservableObject {
         snap.effectiveSkinId = effectiveSkinId
         snap.scale = config.scale
         snap.bubbleOpacity = config.bubbleOpacity
-        snap.petVisible = config.petVisible
+        snap.idleSleepMinutes = config.idleSleepMinutes
+        snap.petVisible = config.petVisible && !autoHidden
         snap.alwaysOnTop = config.alwaysOnTop
         snap.loginAtStartup = isLoginAtStartup()
         snap.skins = skinOrder.compactMap { id in
@@ -1300,7 +1734,7 @@ final class PetController: NSObject, ObservableObject {
 
     // MARK: - 窗口 / 托盘
     func petDims() -> NSSize {
-        NSSize(width: max(1, (360.0 * config.scale).rounded()), height: max(1, (300.0 * config.scale).rounded()))
+        NSSize(width: max(1, (416.0 * config.scale).rounded()), height: max(1, (340.0 * config.scale).rounded()))
     }
 
     func convertConfigPosToAppKit(_ H: CGFloat) -> NSPoint? {
@@ -1324,7 +1758,7 @@ final class PetController: NSObject, ObservableObject {
     }
 
     func defaultFrame() -> NSRect {
-        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return NSRect(x: 100, y: 100, width: 360, height: 300) }
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return NSRect(x: 100, y: 100, width: 416, height: 340) }
         let vf = screen.visibleFrame
         let size = petDims()
         return NSRect(x: vf.maxX - size.width - 28, y: vf.minY + 24, width: size.width, height: size.height)
@@ -1448,7 +1882,7 @@ final class PetController: NSObject, ObservableObject {
 
     func ensureMenuPanel() -> MenuPanelWindow {
         if let p = menuPanel { return p }
-        let panel = MenuPanelWindow(contentRect: NSRect(x: 0, y: 0, width: 392, height: 580), styleMask: [.borderless], backing: .buffered, defer: false)
+        let panel = MenuPanelWindow(contentRect: NSRect(x: 0, y: 0, width: 396, height: 480), styleMask: [.borderless], backing: .buffered, defer: false)
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
@@ -1459,10 +1893,100 @@ final class PetController: NSObject, ObservableObject {
         panel.becomesKeyOnlyIfNeeded = false
         panel.onResign = { [weak self] in self?.hideMenuPanel() }
         let hosting = NSHostingView(rootView: MenuPanelView(app: self))
-        hosting.frame = NSRect(x: 0, y: 0, width: 392, height: 580)
+        hosting.frame = NSRect(x: 0, y: 0, width: 396, height: 480)
+        hosting.autoresizingMask = [.width, .height]
         panel.contentView = hosting
         menuPanel = panel
         return panel
+    }
+
+    func updateMenuPanelHeight(_ height: CGFloat) {
+        guard let panel = menuPanel else { return }
+        let screen = NSScreen.screens.first(where: { $0.frame.intersects(panel.frame) }) ?? NSScreen.main
+        let maxH = max(160, (screen?.visibleFrame.height ?? 900) - 8)
+        let target = max(150, min(height.rounded(), maxH))
+        let cur = panel.frame
+        guard abs(cur.size.height - target) > 0.5 || abs(cur.size.width - 396) > 0.5 else { return }
+        var frame = cur
+        frame.size = NSSize(width: 396, height: target)
+        frame.origin.y = cur.maxY - target
+        panel.setFrame(frame, display: true)
+        positionMenuPanel(panel)
+    }
+
+    func avatarImage(for skinId: String) -> NSImage? {
+        if let img = avatarCache[skinId] { return img }
+        guard let url = Bundle.main.resourceURL?.appendingPathComponent("assets/avatars/\(skinId).png") else { return nil }
+        guard let img = NSImage(contentsOf: url) else { return nil }
+        avatarCache[skinId] = img
+        return img
+    }
+
+    func encPath(_ s: String) -> String {
+        s.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? s
+    }
+
+    func errorText(_ error: Error) -> String {
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorTimedOut { return "请求超时" }
+        if ns.domain == "OpenCode" { return ns.localizedDescription }
+        return ns.localizedDescription
+    }
+
+    func replyPermission(item: PendingWaitItem, decision: String) async -> String? {
+        guard !item.sessionId.isEmpty, !item.requestId.isEmpty else { return "权限请求信息不完整" }
+        do {
+            _ = try await ocPost("/api/session/\(encPath(item.sessionId))/permission/\(encPath(item.requestId))/reply", body: ["decision": decision, "message": NSNull()])
+            if let info = awaitingInfo[item.sessionId], info.kind == "permission", info.requestId == item.requestId {
+                clearAwaiting(item.sessionId)
+            }
+            publishState(force: true)
+            Task { @MainActor in await syncActive(force: true) }
+            return nil
+        } catch {
+            return errorText(error)
+        }
+    }
+
+    func replyQuestion(item: PendingWaitItem, answer: [String: Any]) async -> String? {
+        guard !item.sessionId.isEmpty, !item.formId.isEmpty else { return "回答信息不完整" }
+        do {
+            _ = try await ocPost("/api/session/\(encPath(item.sessionId))/form/\(encPath(item.formId))/reply", body: ["answer": answer])
+            if let info = awaitingInfo[item.sessionId], info.kind == "form", info.formId == item.formId {
+                clearAwaiting(item.sessionId)
+            }
+            publishState(force: true)
+            Task { @MainActor in await syncActive(force: true) }
+            return nil
+        } catch {
+            return errorText(error)
+        }
+    }
+
+    func interruptSession(_ sid: String) async -> String? {
+        guard !sid.isEmpty else { return "缺少会话信息" }
+        do {
+            _ = try await ocPost("/api/session/\(encPath(sid))/interrupt")
+            running.remove(sid)
+            clearAwaiting(sid)
+            sigs.removeValue(forKey: sid)
+            toolStats.removeValue(forKey: sid)
+            sessionSteps.removeValue(forKey: sid)
+            pendingFailureDetail.removeValue(forKey: sid)
+            publishState(force: true)
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                await syncActive(force: true)
+            }
+            return nil
+        } catch {
+            return errorText(error)
+        }
+    }
+
+    func dismissNotice(_ id: String) {
+        dismissedResultIds.insert(id)
+        publishState(force: true)
     }
 
     func positionMenuPanel(_ panel: NSPanel) {
@@ -1507,7 +2031,7 @@ final class PetController: NSObject, ObservableObject {
         let shortLabel = menuBarLabels[mood] ?? "连接"
         let login = isLoginAtStartup()
         let modelsLine = (st?.activeModels ?? []).map { $0.modelLabel.isEmpty ? $0.label : $0.modelLabel }.joined(separator: "、")
-        let menuKey = [label, st?.title ?? "", st?.model ?? "", st?.tool ?? "", "\(st?.activeModels.count ?? 0)", "\(st?.count ?? 0)", effectiveSkinId, config.skinMode, "\(config.petVisible)", "\(config.alwaysOnTop)", "\(login)", modelsLine, config.tokenHubUrl].joined(separator: "|")
+        let menuKey = [label, st?.title ?? "", st?.model ?? "", st?.tool ?? "", "\(st?.activeModels.count ?? 0)", "\(st?.count ?? 0)", effectiveSkinId, config.skinMode, "\(config.petVisible && !autoHidden)", "\(config.alwaysOnTop)", "\(login)", modelsLine, config.tokenHubUrl, "\(config.idleSleepMinutes)"].joined(separator: "|")
         let title = " " + shortLabel
         if item.button?.title != title { item.button?.title = title }
         if menuBarMood != mood || menuBarTimer == nil {
@@ -1540,7 +2064,11 @@ final class PetController: NSObject, ObservableObject {
         settingsItem.target = self
         menu.addItem(settingsItem)
 
-        let hideShow = NSMenuItem(title: config.petVisible ? "隐藏桌面宠物" : "显示桌面宠物", action: #selector(togglePetVisibleAction), keyEquivalent: "")
+        let hideShowTitle: String
+        if !config.petVisible { hideShowTitle = "显示桌面宠物" }
+        else if autoHidden { hideShowTitle = "唤醒桌面宠物" }
+        else { hideShowTitle = "隐藏桌面宠物" }
+        let hideShow = NSMenuItem(title: hideShowTitle, action: #selector(togglePetVisibleAction), keyEquivalent: "")
         hideShow.target = self
         menu.addItem(hideShow)
 
@@ -1582,7 +2110,13 @@ final class PetController: NSObject, ObservableObject {
     }
 
     @objc func openSettingsAction() { openSettingsWindow() }
-    @objc func togglePetVisibleAction() { setPetVisible(!config.petVisible) }
+    @objc func togglePetVisibleAction() {
+        if config.petVisible && autoHidden {
+            wakeFromHibernate(manual: true)
+        } else {
+            setPetVisible(!config.petVisible)
+        }
+    }
     @objc func toggleAlwaysOnTopAction() { setAlwaysOnTop(!config.alwaysOnTop) }
     @objc func resetPositionAction() { resetPosition() }
     @objc func openTokenHubAction() {

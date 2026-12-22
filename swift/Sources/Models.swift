@@ -19,9 +19,10 @@ struct PetConfig: Codable {
     var skinId: String = "deepseek"
     var scale: Double = 1.0
     var bubbleOpacity: Double = 1.0
+    var idleSleepMinutes: Int = 5
 
     enum CodingKeys: String, CodingKey {
-        case connectionMode, opencodeUrl, opencodePassword, tokenHubUrl, petVisible, alwaysOnTop, pos, skinMode, skinId, scale, bubbleOpacity
+        case connectionMode, opencodeUrl, opencodePassword, tokenHubUrl, petVisible, alwaysOnTop, pos, skinMode, skinId, scale, bubbleOpacity, idleSleepMinutes
     }
 
     init() {}
@@ -47,6 +48,7 @@ struct PetConfig: Codable {
         skinId = try c.decodeIfPresent(String.self, forKey: .skinId) ?? "deepseek"
         scale = try c.decodeIfPresent(Double.self, forKey: .scale) ?? 1.0
         bubbleOpacity = try c.decodeIfPresent(Double.self, forKey: .bubbleOpacity) ?? 1.0
+        idleSleepMinutes = try c.decodeIfPresent(Int.self, forKey: .idleSleepMinutes) ?? 5
     }
 }
 
@@ -58,10 +60,20 @@ struct SkinClips: Codable {
     let drag: String?
     let thinking: String?
     let working: String?
+    let workingEdit: String?
+    let workingSearch: String?
     let result: String?
     let waiting: String?
     let success: String?
     let error: String?
+
+    func workingClip(for variant: String) -> String? {
+        switch variant {
+        case "write": return workingEdit ?? working
+        case "search": return workingSearch ?? working
+        default: return working
+        }
+    }
 
     func clip(for mood: Mood) -> String? {
         switch mood {
@@ -85,6 +97,7 @@ struct SkinDef: Codable {
     let clips: SkinClips
     let clicks: [String]
     let random: [String]
+    let crops: [String: [Double]]?
 }
 
 struct SkinManifest: Codable {
@@ -118,6 +131,76 @@ struct SessionInfoItem: Equatable {
     var agent: String
 }
 
+struct SessionStepInfo: Equatable, Identifiable {
+    var id: String
+    var state: String
+    var name: String
+    var label: String
+    var detail: String
+    var mono: Bool
+    var failed: Bool = false
+    var colorHex: String
+}
+
+struct ActiveSessionProgress: Equatable, Identifiable {
+    var id: String
+    var title: String
+    var model: String
+    var agent: String
+    var skinId: String
+    var status: String
+    var statusLabel: String
+    var startedAt: Double
+    var steps: [SessionStepInfo]
+}
+
+struct FormFieldOption: Equatable, Identifiable {
+    var value: String
+    var label: String
+    var detail: String
+    var id: String { value }
+}
+
+struct FormFieldItem: Equatable, Identifiable {
+    var key: String
+    var type: String
+    var title: String
+    var detail: String
+    var required: Bool
+    var placeholder: String
+    var custom: Bool
+    var url: String
+    var options: [FormFieldOption]
+    var id: String { key }
+}
+
+struct PendingWaitItem: Equatable, Identifiable {
+    var id: String
+    var kind: String // permission | question
+    var sessionId: String
+    var requestId: String = ""
+    var formId: String = ""
+    var sessionTitle: String
+    var skinId: String
+    var at: Double
+    var actionLabel: String = ""
+    var resources: [String] = []
+    var message: String = ""
+    var title: String = ""
+    var fields: [FormFieldItem] = []
+}
+
+struct CompletionNoticeItem: Equatable, Identifiable {
+    var id: String
+    var kind: String // success | error
+    var sessionTitle: String
+    var skinId: String
+    var at: Double
+    var durationMs: Double
+    var steps: Int
+    var detail: String
+}
+
 enum Mood: String {
     case working, thinking, result, waiting, success, error, idle, offline, connecting
 }
@@ -141,6 +224,9 @@ struct RuntimeState {
     var waitLabel: String = ""
     var waitDetail: String = ""
     var sessions: [SessionInfoItem] = []
+    var waitingItems: [PendingWaitItem] = []
+    var progressSessions: [ActiveSessionProgress] = []
+    var notice: CompletionNoticeItem? = nil
 }
 
 struct SettingsSnapshot: Equatable {
@@ -155,6 +241,7 @@ struct SettingsSnapshot: Equatable {
     var effectiveSkinId: String = "deepseek"
     var scale: Double = 1.0
     var bubbleOpacity: Double = 1.0
+    var idleSleepMinutes: Int = 5
     var skins: [SkinOption] = []
     var activeModels: [ActiveModelInfo] = []
     var mood: Mood = .connecting

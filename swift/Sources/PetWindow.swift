@@ -718,10 +718,10 @@ final class PetView: NSView {
 
     let bubbleView = BubbleView()
     let stageView = NSView()
-    var currentLayer: AVPlayerLayer?
-    var pendingLayer: AVPlayerLayer?
-    var readyObservation: NSKeyValueObservation?
-    var pendingReveal = 0
+    let characterHost = CALayer()
+    let videoPlayer = TransparentVideoPlayer()
+    var frameLink: CADisplayLink?
+    var videoCrop = CGRect(x: 0, y: 0, width: 1, height: 1)
 
     var scale: CGFloat = 1.0
     var currentMood: Mood = .connecting
@@ -733,6 +733,10 @@ final class PetView: NSView {
     var dragging = false
     var lastClickAt: Double = 0
     var sleepStarted = false
+    var workingVariant: String = "default"
+    var pendingWorkingVariant: String?
+    var pendingWorkingSince: Double = 0
+    var workingClipStartedAt: Double = 0
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -742,11 +746,45 @@ final class PetView: NSView {
         stageView.wantsLayer = true
         stageView.layer?.backgroundColor = NSColor.clear.cgColor
         stageView.layer?.masksToBounds = false
+        // 角色相对气泡默认放大到 120%，以底部中心为锚点向上生长
+        characterHost.anchorPoint = CGPoint(x: 0.5, y: 0)
+        characterHost.setAffineTransform(CGAffineTransform(scaleX: 1.2, y: 1.2))
+        stageView.layer?.addSublayer(characterHost)
+        videoPlayer.layer.frame = stageView.bounds
+        characterHost.addSublayer(videoPlayer.layer)
         addSubview(stageView)
 
         bubbleView.wantsLayer = true
         bubbleView.alphaValue = 0
         addSubview(bubbleView)
+
+        let link = self.displayLink(target: self, selector: #selector(onFrameTick(_:)))
+        link.add(to: .main, forMode: .common)
+        link.isPaused = true
+        frameLink = link
+        videoPlayer.onActiveChange = { [weak self] active in
+            self?.frameLink?.isPaused = !active
+        }
+    }
+
+    @objc private func onFrameTick(_ link: CADisplayLink) {
+        videoPlayer.tick()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        syncVideoLayout()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        syncVideoLayout()
+    }
+
+    private func syncVideoLayout() {
+        guard stageView.bounds.width > 0, stageView.bounds.height > 0 else { return }
+        let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        videoPlayer.updateLayout(bounds: stageView.bounds, scale: backing * 1.2, crop: videoCrop)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -756,13 +794,14 @@ final class PetView: NSView {
 
     func applyLayout(scale: CGFloat) {
         self.scale = scale
-        let w = 360 * scale
-        let h = 300 * scale
+        let w = 416 * scale
+        let h = 340 * scale
         frame = NSRect(x: 0, y: 0, width: w, height: h)
-        let stageRect = NSRect(x: 8 * scale, y: 6 * scale, width: 344 * scale, height: 194 * scale)
+        let stageRect = NSRect(x: 36 * scale, y: 6 * scale, width: 344 * scale, height: 194 * scale)
         stageView.frame = stageRect
-        currentLayer?.frame = stageView.bounds
-        pendingLayer?.frame = stageView.bounds
+        characterHost.bounds = stageView.bounds
+        characterHost.position = CGPoint(x: stageView.bounds.midX, y: 0)
+        syncVideoLayout()
         bubbleView.uiScale = scale
         layoutBubble()
     }
@@ -774,7 +813,7 @@ final class PetView: NSView {
         let width = panelW + (BubbleView.outlineW * 2 + BubbleView.shadowDX) * s
         let height = (BubbleView.tailH + BubbleView.headroom) * s + bubbleView.panelHeight(s)
         let bubbleX = (bounds.width - panelW) / 2 - BubbleView.outlineW * s
-        let bubbleY = stageView.frame.maxY - 6 * s
+        let bubbleY = stageView.frame.maxY + 18 * s
         bubbleView.frame = NSRect(x: bubbleX, y: bubbleY, width: width, height: height)
         bubbleView.needsDisplay = true
     }
@@ -808,7 +847,7 @@ final class PetView: NSView {
         currentMood = st.mood
         if abs(CGFloat(st.scale) - scale) > 0.001 {
             applyLayout(scale: CGFloat(st.scale))
-            window?.setContentSize(NSSize(width: 360 * CGFloat(st.scale), height: 300 * CGFloat(st.scale)))
+            window?.setContentSize(NSSize(width: 416 * CGFloat(st.scale), height: 340 * CGFloat(st.scale)))
         }
         // bubble
         let showBubble: Bool
@@ -876,19 +915,57 @@ final class PetView: NSView {
             bubbleView.needsDisplay = true
         }
 
+        let desiredWorking = st.mood == .working ? workingVariant(for: st.tasks) : nil
         if !st.skinId.isEmpty && st.skinId != currentSkinId && st.skinId != switchingTo {
+            if let d = desiredWorking { workingVariant = d }
+            pendingWorkingVariant = nil
             switchSkin(to: st.skinId, mood: st.mood, manifest: manifest)
         } else if currentSkinId.isEmpty {
             currentSkinId = st.skinId.isEmpty ? "deepseek" : st.skinId
+            if let d = desiredWorking { workingVariant = d }
             if let def = manifest.skins[currentSkinId] {
                 playMoodClip(st.mood, def: def, force: true)
             }
         } else if moodChanged && switchingTo == nil && !dragging {
             // 只有状态真正变化时才切动作；每秒的定时刷新不能重播当前视频，否则会不停闪
+            pendingWorkingVariant = nil
+            if let d = desiredWorking { workingVariant = d }
             if let def = manifest.skins[currentSkinId] {
                 playMoodClip(st.mood, def: def, force: false)
             }
+        } else if st.mood == .working && !moodChanged && switchingTo == nil && !dragging, let desired = desiredWorking {
+            // 干活中按工具分类切换动作：新分类稳定 1.5 秒、当前动画至少播 3 秒后才换，避免来回抖动
+            if desired != workingVariant {
+                if pendingWorkingVariant != desired {
+                    pendingWorkingVariant = desired
+                    pendingWorkingSince = st.now
+                } else if st.now - pendingWorkingSince >= 1.5 && st.now - workingClipStartedAt >= 3.0 {
+                    workingVariant = desired
+                    pendingWorkingVariant = nil
+                    if let def = manifest.skins[currentSkinId] {
+                        playMoodClip(.working, def: def, force: true)
+                    }
+                }
+            } else {
+                pendingWorkingVariant = nil
+            }
         }
+    }
+
+    /// 干活中的三档动作：写/改文件 → write，搜索/查资料/开浏览器 → search，其余 → default
+    private func workingVariant(for tasks: [ActiveTaskInfo]) -> String {
+        var hasSearch = false
+        for task in tasks {
+            switch task.toolKey.lowercased() {
+            case "edit", "write", "apply_patch", "patch", "multiedit", "replace", "edit_file", "write_file":
+                return "write"
+            case "grep", "glob", "list", "ls", "find", "webfetch", "websearch", "web_search", "fetch", "search", "browser", "browse":
+                hasSearch = true
+            default:
+                break
+            }
+        }
+        return hasSearch ? "search" : "default"
     }
 
     /// 把工具原始名归到动作类别（图标 + 文字）
@@ -1037,6 +1114,31 @@ final class PetView: NSView {
         playMoodClip(mood, def: def, force: true)
     }
 
+    /// 休眠退场 / 唤醒登场：在角色舞台上做轻微缩放，配合窗口淡入淡出
+    func playEnterTransition() {
+        guard let layer = stageView.layer else { return }
+        layer.removeAnimation(forKey: "petLeave")
+        let anim = CAKeyframeAnimation(keyPath: "transform.scale")
+        anim.values = [0.86, 1.04, 1.0]
+        anim.keyTimes = [0, 0.62, 1]
+        anim.duration = 0.34
+        anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.add(anim, forKey: "petEnter")
+    }
+
+    func playLeaveTransition() {
+        guard let layer = stageView.layer else { return }
+        layer.removeAnimation(forKey: "petEnter")
+        let anim = CABasicAnimation(keyPath: "transform.scale")
+        anim.fromValue = 1.0
+        anim.toValue = 0.88
+        anim.duration = 0.24
+        anim.timingFunction = CAMediaTimingFunction(name: .easeIn)
+        anim.fillMode = .forwards
+        anim.isRemovedOnCompletion = false
+        layer.add(anim, forKey: "petLeave")
+    }
+
     func playMoodClip(_ mood: Mood, def: SkinDef, force: Bool = false) {
         if dragging && !force { return }
         switch mood {
@@ -1054,7 +1156,13 @@ final class PetView: NSView {
                 if self.currentMood == .error && !self.dragging { self.playClip(def.clips.idle, loop: true, onEnded: nil) }
             }
         default:
-            let name = def.clips.clip(for: mood) ?? def.clips.idle
+            let name: String?
+            if mood == .working {
+                workingClipStartedAt = nowSec()
+                name = def.clips.workingClip(for: workingVariant) ?? def.clips.idle
+            } else {
+                name = def.clips.clip(for: mood) ?? def.clips.idle
+            }
             let loop = (mood == .working || mood == .thinking || mood == .result || mood == .waiting || mood == .offline || mood == .connecting)
             playClip(name, loop: loop, onEnded: nil)
         }
@@ -1066,71 +1174,18 @@ final class PetView: NSView {
         }
     }
 
-    /// 双缓冲切换：每次新建一个全新的 AVPlayerLayer（保证 isReadyForDisplay 从 false 开始），
-    /// 在隐藏状态下准备好首帧后再换上，旧画面保持到那一刻，避免切动画时闪。
-    func presentPlayer(_ player: AVPlayer) {
-        readyObservation?.invalidate()
-        readyObservation = nil
-        // 上一次还没显示出来的预备层直接清掉
-        pendingLayer?.removeFromSuperlayer()
-        pendingLayer = nil
-        pendingReveal += 1
-        let token = pendingReveal
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        let newLayer = AVPlayerLayer(player: player)
-        newLayer.frame = stageView.bounds
-        newLayer.backgroundColor = NSColor.clear.cgColor
-        newLayer.videoGravity = .resizeAspect
-        newLayer.isOpaque = false
-        // 角色动画是 SDR（BT.709）透明视频，强制走 SDR 渲染，避免 HDR/EDR 显示器上被当成 HDR 拉伸导致偏暗和边缘白边
-        if #available(macOS 26.0, *) {
-            newLayer.preferredDynamicRange = .standard
-        } else {
-            newLayer.wantsExtendedDynamicRangeContent = false
-        }
-        newLayer.opacity = 0
-        stageView.layer?.addSublayer(newLayer)
-        pendingLayer = newLayer
-        CATransaction.commit()
-        var revealed = false
-        let reveal: () -> Void = { [weak self, weak newLayer] in
-            guard let self = self, self.pendingReveal == token, !revealed, let newLayer = newLayer else { return }
-            revealed = true
-            self.readyObservation?.invalidate()
-            self.readyObservation = nil
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            newLayer.removeAllAnimations()
-            newLayer.opacity = 1
-            CATransaction.commit()
-            // 新层叠在旧层上方显示后，再延迟几帧移除旧层：
-            // 相当于 fish-pet 的单画布保留旧帧直到新帧画上去，中间不会出现空白帧
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self, weak newLayer] in
-                guard let self = self, let newLayer = newLayer else { return }
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                if self.pendingLayer === newLayer {
-                    self.currentLayer?.removeAllAnimations()
-                    self.currentLayer?.removeFromSuperlayer()
-                    self.currentLayer = newLayer
-                    self.pendingLayer = nil
-                } else if self.currentLayer !== newLayer {
-                    // 这段时间里又切了更新的动作，这个旧预备层直接丢掉
-                    newLayer.removeFromSuperlayer()
-                }
-                CATransaction.commit()
-            }
-        }
-        readyObservation = newLayer.observe(\.isReadyForDisplay, options: [.new]) { layer, _ in
-            if layer.isReadyForDisplay {
-                DispatchQueue.main.async { reveal() }
-            }
-        }
-        // 兜底：极少数情况下系统不回调 ready，稍后使用新层避免卡死
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-            reveal()
-        }
+    func playVideo(url: URL, loop: Bool, crop: CGRect?, onEnded: @escaping () -> Void) {
+        videoCrop = crop ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+        syncVideoLayout()
+        videoPlayer.play(url: url, loop: loop, onEnded: onEnded)
+    }
+
+    func pauseVideo() {
+        videoPlayer.pause()
+    }
+
+    func resumeVideo() {
+        videoPlayer.resume()
     }
 
     // ---------- 鼠标交互 ----------

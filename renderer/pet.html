@@ -22,11 +22,24 @@
     margin-left: -180px;
     transform-origin: 50% 100%;
     transform: scale(var(--pet-scale, 1));
+    transition: opacity .2s ease, transform .24s ease;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: flex-end;
     padding: 4px 8px 2px;
+  }
+  body[data-hibernating="out"] .root {
+    opacity: 0;
+    transform: scale(calc(var(--pet-scale, 1) * .88)) translateY(8px);
+  }
+  body[data-hibernating="in"] .root {
+    animation: petEnter .34s cubic-bezier(.2,.9,.3,1.25);
+  }
+  @keyframes petEnter {
+    0% { opacity: 0; transform: scale(calc(var(--pet-scale, 1) * .86)) translateY(8px); }
+    62% { opacity: 1; transform: scale(calc(var(--pet-scale, 1) * 1.04)) translateY(-2px); }
+    100% { opacity: 1; transform: scale(var(--pet-scale, 1)) translateY(0); }
   }
 
   /* 头顶像素气泡：三行 —— 状态+时长 / 会话 / 任务（图标+文字+数量） */
@@ -38,7 +51,7 @@
     gap: 2px;
     min-width: 110px;
     max-width: 230px;
-    margin-bottom: 6px;
+    margin-bottom: 30px;
     padding: 6px 8px 6px;
     background: rgba(21, 18, 43, .96);
     border: 2px solid #f4efe0;
@@ -210,6 +223,8 @@
     height: 100%;
     object-fit: contain;
     pointer-events: none;
+    transform: scale(1.2);
+    transform-origin: 50% 100%;
     transition: opacity .18s ease;
   }
   body[data-mood="offline"] .fish-canvas { opacity: .6; }
@@ -912,6 +927,22 @@
     e.preventDefault()
   })
 
+  api.onHibernation((payload) => {
+    const phase = typeof payload === 'string' ? payload : payload && payload.phase
+    if (phase === 'out') {
+      elBody.dataset.hibernating = 'out'
+    } else if (phase === 'in') {
+      delete elBody.dataset.hibernating
+      void elBody.offsetWidth
+      elBody.dataset.hibernating = 'in'
+      setTimeout(() => {
+        if (elBody.dataset.hibernating === 'in') delete elBody.dataset.hibernating
+      }, 360)
+      if (payload && payload.resetIdle && currentMood === 'idle') playIdle()
+    } else if (phase === 'reset') {
+      delete elBody.dataset.hibernating
+    }
+  })
   api.onState(render)
   api.getState().then(render).catch(() => {})
 

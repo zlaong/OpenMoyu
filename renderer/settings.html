@@ -100,6 +100,20 @@
     <div class="size-ticks"><span>小</span><span>标准</span><span>大</span></div>
   </div>
 
+  <div class="card">
+    <div class="section-title">空闲休眠</div>
+    <select id="sleepSelect">
+      <option value="0">关闭</option>
+      <option value="1">1 分钟</option>
+      <option value="3">3 分钟</option>
+      <option value="5">5 分钟</option>
+      <option value="10">10 分钟</option>
+      <option value="15">15 分钟</option>
+      <option value="30">30 分钟</option>
+    </select>
+    <div class="hint">空闲超过设定时间后桌宠会暂时退场休眠，OpenCode 再次活跃时自动重新进入。</div>
+  </div>
+
   <div class="license">
     <b>素材署名与许可：</b>角色立绘来自 crosspet（CC BY-NC-SA 4.0），动作来自 aboutme-pets，
     DeepSeek 蓝毛小女仆动画来自 dsh-pet。仅限个人与非商业使用，公开分享须保留署名并采用相同许可。
@@ -119,6 +133,7 @@
   const activeModelsEl = document.getElementById('activeModels')
   const currentLine = document.getElementById('currentLine')
   const modeHint = document.getElementById('modeHint')
+  const sleepSelect = document.getElementById('sleepSelect')
   const closeBtn = document.getElementById('closeBtn')
 
   const connRadios = [...document.querySelectorAll('input[name="connectionMode"]')]
@@ -198,6 +213,8 @@
       slider.value = String(Math.min(180, Math.max(60, pct)))
       scaleVal.textContent = `${pct}%`
     }
+
+    sleepSelect.value = String(Number(state.idleSleepMinutes) || 0)
   }
 
   for (const r of connRadios) {
@@ -250,6 +267,9 @@
   }
   select.addEventListener('change', () => {
     api.update({ skinId: select.value }).then(render).catch(() => {})
+  })
+  sleepSelect.addEventListener('change', () => {
+    api.update({ idleSleepMinutes: Number(sleepSelect.value) }).then(render).catch(() => {})
   })
   slider.addEventListener('pointerdown', () => { scaleDragging = true })
   slider.addEventListener('pointerup', () => { scaleDragging = false })

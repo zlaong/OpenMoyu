@@ -11,11 +11,18 @@ contextBridge.exposeInMainWorld('petAPI', {
   openOpencode: () => ipcRenderer.send('pet:open-opencode'),
   dragStart: () => ipcRenderer.send('pet:drag-start'),
   dragEnd: () => ipcRenderer.send('pet:drag-end'),
+  onHibernation: (callback) => {
+    const listener = (_event, payload) => callback(payload)
+    ipcRenderer.on('pet:hibernation', listener)
+    return () => ipcRenderer.removeListener('pet:hibernation', listener)
+  },
 })
 
 contextBridge.exposeInMainWorld('menubarAPI', {
   getState: () => ipcRenderer.invoke('menubar:get-state'),
   action: (name) => ipcRenderer.send('menubar:action', name),
+  command: (name, payload) => ipcRenderer.invoke('menubar:command', name, payload),
+  resize: (height) => ipcRenderer.send('menubar:resize', height),
   onState: (callback) => {
     const listener = (_event, state) => callback(state)
     ipcRenderer.on('menubar:state', listener)

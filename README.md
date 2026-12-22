@@ -26,6 +26,7 @@
 - 桌面透明角色：可在屏幕间置顶、拖动、点击互动、双击打开 OpenCode
 - 四套统一画风形象：蓝毛小女仆（DeepSeek）、花花娘（Claude）、白龙娘（GPT）、猫娘（Gemini）
 - 多模型同时活跃：主角色跟随最近活跃模型，设置页列出同时活跃的模型；切换角色时带缩放淡出/弹入闪光动画
+- 干活中细分为三档动作：改/写文件→写毛笔字，搜代码/查资料/开浏览器→侦探搜索，其余→工作加班；分类稳定 1.5 秒且当前动画至少播 3 秒后才平滑切换
 
 ### 头顶像素气泡（两行左对齐）
 
@@ -46,13 +47,17 @@
 - 形象模式：自动跟随当前活跃模型 / 固定形象
 - 宠物大小：60%–180% 实时缩放
 - 气泡透明度：30%–100% 可调（只影响气泡底色和尾巴内部，文字与描边保持清晰）
+- 空闲休眠：空闲超过设定分钟数后桌宠自动退场休眠（默认 5 分钟，可关闭），OpenCode 再次活跃时自动重新进入
 - OpenCode 本地 / 远程服务地址与连接测试
 - 查看当前活跃模型
 
 ## 技术架构
 
 - **Electron 版**：`OpenMoyu.app`（Web 技术，直接播放透明 WebM）
-- **Swift 原生版**：`OpenMoyu.app`（AppKit/SwiftUI + AVPlayer，目标是把资源占用压到最低）
+- **Swift 原生版**：`OpenMoyu.app`（AppKit/SwiftUI + 自研透明视频播放器，目标是把 Intel 机型资源占用压到最低）
+  - 用 `AVAssetReader`（VideoToolbox 硬件解码）读取 HEVC-alpha 的 `.mov`，拿到 `CVPixelBuffer` 的 IOSurface 零拷贝纹理，再经 Metal shader 直接绘制到 `CAMetalLayer`，不再经过 AVPlayer / AVPlayerLayer / CoreAnimation 的透明视频合成链路
+  - 每条新版高清动画按整段 alpha 并集包围盒记录裁剪框（`tools/crops.json`），只渲染和合成角色实际占据的区域，显著缩小 GPU 填充面积与 WindowServer 合成脏区域
+  - Swift 端素材保持原分辨率 1280×720 / 30fps（HEVC 透明视频）；旧版 109 条 DeepSeek 素材为 960×540 / 24fps
 
 ## 目录结构
 
@@ -64,17 +69,22 @@ renderer/menubar.html           菜单栏状态面板
 renderer/settings.html          设置窗口
 swift/Sources/                  Swift 原生版源码
   Models.swift                  配置与状态模型
+  TransparentVideoPlayer.swift  AVAssetReader + Metal 透明视频播放器（裁剪、循环、帧调度）
   PetController.swift           状态机、OpenCode 连接、菜单栏与窗口控制
   PetWindow.swift               桌宠窗口与像素气泡
   MenuPanelView.swift           菜单栏状态面板
   SettingsView.swift            设置界面
   MenuBarIcon.swift             菜单栏小鱼图标
-tools/                          素材提取、转换与打包脚本
+tools/                          素材清洗、提取、转换与打包脚本
+  despill-webm.py               去除绿幕边缘溢色 + alpha bleed，重编码透明 VP9 WebM
+  build-swift-assets.py         生成 HEVC 透明 mov + skins.json（含裁剪框）
+  crops.json                    新版 DeepSeek 动画的透明区域裁剪框元数据
+assets/avatars/                 菜单栏面板与对话卡片使用的角色头像
 assets/icon/                    App 图标（AppIcon-1024.png / AppIcon.icns）
 THIRD_PARTY_NOTICES.md          第三方素材署名与许可
 ```
 
-> 说明：`assets/anims/`、`assets/skins/`、`assets/swift/` 是大体积动画素材，不纳入 Git 仓库。
+> 说明：`assets/anims/`、`assets/skins/`、`assets/swift/` 是大体积动画素材（含转换后的 mov/webm），不纳入 Git 仓库；`tools/crops.json` 为体积很小的裁剪框元数据，随代码仓库提交。
 
 ## 开发与打包
 
@@ -86,8 +96,11 @@ python3 tools/extract-fish-assets.py <fish-pet 的 gui-experimental.cjs 路径> 
 npm start
 npm run package:mac         # 产出 dist/OpenMoyu.app
 
+# 高清素材清洗（绿幕源 → 透明 VP9 WebM）
+python3 tools/despill-webm.py <原始.webm> <输出.webm> [--crf 28]
+
 # Swift 原生版（在 Mac mini 上编译 universal：Apple Silicon + Intel）
-python3 tools/build-swift-assets.py   # 生成 assets/swift（HEVC 透明 mov + skins.json）
+python3 tools/build-swift-assets.py   # 生成 assets/swift（HEVC 透明 mov + skins.json，读取 tools/crops.json）
 bash tools/package-swift.sh           # 产出 dist/OpenMoyu.app
 ```
 
@@ -123,6 +136,7 @@ bash tools/package-swift.sh           # 产出 dist/OpenMoyu.app
   "skinId": "deepseek",
   "scale": 1,
   "bubbleOpacity": 1,
+  "idleSleepMinutes": 5,
   "petVisible": true,
   "alwaysOnTop": true,
   "pos": null
@@ -133,6 +147,7 @@ bash tools/package-swift.sh           # 产出 dist/OpenMoyu.app
 - `skinMode` / `skinId`：自动跟随当前活跃模型，或固定显示指定形象
 - `scale`：宠物缩放比例（60%–180%）
 - `bubbleOpacity`：气泡透明度（0.3–1.0）
+- `idleSleepMinutes`：空闲多少分钟后自动退场休眠（0 表示关闭，默认 5 分钟）
 - `tokenHubUrl`：可选的 Token Hub 看板链接，填写后菜单栏会出现「打开 Token Hub 看板」
 
 首次启动会自动从旧目录 `OpenCodePet/config.json` 迁移配置（如果新目录还没有配置）。

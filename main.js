@@ -15,10 +15,12 @@ const DEFAULT_CONFIG = {
   skinMode: 'auto',
   skinId: 'deepseek',
   scale: 1,
+  idleSleepMinutes: 5,
 }
 
-const BASE_W = 360
-const BASE_H = 300
+const BASE_W = 416
+const BASE_H = 340
+const MENUBAR_W = 396
 const SCALE_MIN = 0.6
 const SCALE_MAX = 1.8
 const SKIN_SWITCH_DEBOUNCE = 1200
@@ -107,15 +109,22 @@ let dragTimer = null
 let dragStartCursor = null
 let dragStartWin = null
 let quitting = false
+let autoHidden = false
+let idleSince = 0
+let hibernateTimer = null
 
 // ---------- 运行状态 ----------
 const sessionsMeta = new Map() // sid -> { title, model, agent }
 const running = new Set()
 const awaitingSessions = new Set()
 const awaitingInfo = new Map() // sid -> { kind, label, detail, at }
-const sig = new Map() // sid -> { openTools: [{ id, name }], lastDelta, lastToolEnd, lastToolName }
-const toolStats = new Map() // sid -> [{ id, name, at }]
+const sig = new Map() // sid -> { openTools: [{ id, name, detail }], lastDelta, lastToolEnd, lastToolName, startedAt }
+const toolStats = new Map() // sid -> [{ id, name, at, detail }]
+const sessionSteps = new Map() // sid -> [{ id, name, detail, at, status: 'open' | 'done' | 'failed' }]
+const pendingFailureDetail = new Map() // sid -> string
 const doneDedup = new Map()
+let lastResult = null // { id, kind, sessionId, sessionTitle, skin, at, durationMs, steps, detail }
+const dismissedResultIds = new Set()
 
 let sseAbortController = null
 let sseConnected = false
@@ -193,6 +202,8 @@ function normalizeConfig() {
   if (!SKINS[config.skinId]) config.skinId = 'deepseek'
   const s = Number(config.scale)
   config.scale = Number.isFinite(s) ? Math.min(SCALE_MAX, Math.max(SCALE_MIN, s)) : 1
+  const idleMin = Number(config.idleSleepMinutes)
+  config.idleSleepMinutes = Number.isFinite(idleMin) ? Math.min(120, Math.max(0, Math.round(idleMin))) : 5
 }
 
 function loadConfig() {
@@ -337,26 +348,75 @@ const PERMISSION_ACTIONS = {
 function permissionWaitInfo(data) {
   const action = String(data?.action || '').trim()
   const actionLabel = PERMISSION_ACTIONS[action.toLowerCase()] || action || '确认操作'
-  const resources = Array.isArray(data?.resources)
-    ? data.resources.filter((r) => typeof r === 'string' && r.trim()).slice(0, 2).map((r) => shortText(r, 32))
-    : []
-  const detail = [actionLabel, ...resources, data?.message ? shortText(data.message, 40) : ''].filter(Boolean).join(' · ')
-  return { kind: 'permission', label: `等你确认：${actionLabel}`, detail }
+  const rawResources = Array.isArray(data?.resources) ? data.resources.filter((r) => typeof r === 'string' && r.trim()) : []
+  const resources = rawResources.slice(0, 4).map((r) => shortText(r, 70))
+  const message = data?.message ? shortText(data.message, 80) : ''
+  const detail = [actionLabel, ...resources.slice(0, 2).map((r) => shortText(r, 32)), message ? shortText(message, 40) : ''].filter(Boolean).join(' · ')
+  return {
+    kind: 'permission',
+    requestId: typeof data?.id === 'string' ? data.id : '',
+    sessionID: typeof data?.sessionID === 'string' ? data.sessionID : '',
+    action,
+    actionLabel,
+    resources,
+    message,
+    label: `等你确认：${actionLabel}`,
+    detail,
+  }
 }
-function formWaitInfo(form) {
+function sanitizeFormFields(fields) {
+  if (!Array.isArray(fields)) return []
+  return fields
+    .filter((f) => f && typeof f === 'object' && !f.hidden)
+    .slice(0, 6)
+    .map((f) => ({
+      key: String(f.key || ''),
+      type: String(f.type || 'string'),
+      title: String(f.title || f.key || ''),
+      description: f.description ? String(f.description) : '',
+      required: Boolean(f.required),
+      placeholder: f.placeholder ? String(f.placeholder) : '',
+      custom: Boolean(f.custom),
+      url: f.type === 'external' && typeof f.url === 'string' ? f.url : '',
+      options: Array.isArray(f.options)
+        ? f.options
+            .filter((o) => o && o.value !== undefined)
+            .slice(0, 10)
+            .map((o) => ({
+              value: String(o.value),
+              label: String(o.label ?? o.value ?? ''),
+              description: o.description ? String(o.description) : '',
+            }))
+        : [],
+    }))
+}
+function formWaitInfo(form, fallbackSid) {
   const rawTitle = String(form?.title || '').trim()
   const title = shortText(rawTitle || '回答提问', 12)
-  const fields = Array.isArray(form?.fields) ? form.fields : []
-  const fieldLabels = fields.map((f) => f && (f.title || f.label || f.key)).filter(Boolean).slice(0, 3)
+  const fields = sanitizeFormFields(form?.fields)
+  const fieldLabels = fields.map((f) => f.title || f.key).filter(Boolean).slice(0, 3)
   const detail = [shortText(rawTitle, 60), fieldLabels.length ? `需填写：${fieldLabels.join('、')}` : ''].filter(Boolean).join(' · ')
-  return { kind: 'form', label: `等你回答：${title}`, detail }
+  return {
+    kind: 'form',
+    formId: typeof form?.id === 'string' ? form.id : '',
+    sessionID: String(form?.sessionID || fallbackSid || ''),
+    title: rawTitle || '回答提问',
+    fields,
+    label: `等你回答：${title}`,
+    detail,
+  }
 }
 function setAwaiting(sid, info, now = Date.now()) {
   if (!sid) return
+  const prev = awaitingInfo.get(sid)
+  const same = prev && prev.kind === info.kind && (
+    (info.kind === 'permission' && info.requestId && prev.requestId === info.requestId) ||
+    (info.kind === 'form' && info.formId && prev.formId === info.formId)
+  )
   // 重新插入保证 Map 末尾是最近一条等待
   awaitingInfo.delete(sid)
   awaitingSessions.add(sid)
-  awaitingInfo.set(sid, { ...info, at: now })
+  awaitingInfo.set(sid, { ...info, at: same && prev.at ? prev.at : now })
 }
 function clearAwaiting(sid) {
   if (!sid) return
@@ -409,9 +469,30 @@ function latestToolName() {
   return best ? best.name : null
 }
 
-function ensureSig(sid) {
-  if (!sig.has(sid)) sig.set(sid, { toolOpen: 0, lastDelta: 0, lastToolEnd: 0, openTools: [], lastToolName: null })
+function ensureSig(sid, now = Date.now()) {
+  if (!sig.has(sid)) sig.set(sid, { toolOpen: 0, lastDelta: 0, lastToolEnd: 0, openTools: [], lastToolName: null, startedAt: now })
   return sig.get(sid)
+}
+
+function toolInputDetail(name, input) {
+  if (!input || typeof input !== 'object') return ''
+  const keys = ['filePath', 'file_path', 'path', 'file', 'target', 'url', 'command', 'cmd', 'pattern', 'query', 'description', 'prompt', 'title']
+  for (const k of keys) {
+    const v = input[k]
+    if (typeof v === 'string' && v.trim()) return shortText(v.trim(), 52)
+  }
+  if (typeof input.code === 'string' && input.code.trim()) return shortText(input.code.trim().split('\n')[0], 52)
+  return ''
+}
+
+function extractErrorDetail(err) {
+  if (!err) return ''
+  if (typeof err === 'string') return shortText(err, 70)
+  const candidates = [err.message, err.data && err.data.message, err.error && err.error.message, err.reason, err.name]
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim()) return shortText(c.trim(), 70)
+  }
+  return ''
 }
 
 function metaFor(sid) {
@@ -537,6 +618,24 @@ function onCompletion(sid, ok, now) {
     lastActiveTitle = meta.title
     lastActiveModel = meta.model
   }
+  if (!isChildSession(sid)) {
+    const s = sig.get(sid)
+    const steps = sessionSteps.get(sid) || []
+    const durationMs = s && s.startedAt ? Math.max(0, now - s.startedAt) : 0
+    lastResult = {
+      id: `${sid}:${now}`,
+      kind: ok ? 'success' : 'error',
+      sessionId: sid,
+      sessionTitle: meta.title || lastActiveTitle || '未命名对话',
+      skin: skinForModel(meta.model) || effectiveSkinId,
+      at: now,
+      durationMs,
+      steps: steps.length,
+      detail: ok ? '' : pendingFailureDetail.get(sid) || '执行失败',
+    }
+  }
+  pendingFailureDetail.delete(sid)
+  sessionSteps.delete(sid)
   if (running.size === 0 && !atomic) {
     atomic = { kind: ok ? 'success' : 'error', start: now, sid }
     curTier = null
@@ -544,6 +643,60 @@ function onCompletion(sid, ok, now) {
     pending = null
     clipStart = now
   }
+}
+
+function buildSessionCards(actives, now) {
+  return actives.slice(0, 5).map((s) => {
+    const sid = s.sid
+    const sg = sig.get(sid)
+    const waitInfo = awaitingInfo.get(sid)
+    const tier = awaitingSessions.has(sid) ? 'waiting' : derivedTier(sid, now) || 'thinking'
+    const skin = skinForModel(s.model) || effectiveSkinId
+    const skinDef = SKINS[skin] || SKINS.deepseek
+    const doneSteps = (sessionSteps.get(sid) || [])
+      .filter((e) => e.status !== 'open')
+      .slice(-2)
+      .map((e) => ({
+        state: 'done',
+        name: e.name,
+        label: toolLabel(e.name),
+        detail: e.detail || '',
+        mono: Boolean(e.detail),
+        failed: e.status === 'failed',
+      }))
+    let activeStep
+    if (waitInfo) {
+      if (waitInfo.kind === 'permission') {
+        const res = Array.isArray(waitInfo.resources) && waitInfo.resources.length ? waitInfo.resources[0] : ''
+        activeStep = { state: 'active', name: 'await-confirm', label: '等你确认', detail: [waitInfo.actionLabel, res].filter(Boolean).join(' '), mono: Boolean(res), color: '#e9b949' }
+      } else {
+        activeStep = { state: 'active', name: 'await-answer', label: '等你回答', detail: waitInfo.title || '回答提问', mono: false, color: '#e9b949' }
+      }
+    } else if (sg && sg.openTools && sg.openTools.length) {
+      const open = sg.openTools[sg.openTools.length - 1]
+      activeStep = { state: 'active', name: open.name, label: toolLabel(open.name), detail: open.detail || '', mono: Boolean(open.detail), color: '#5fbf9c' }
+    } else if (tier === 'result') {
+      activeStep = { state: 'active', name: 'result', label: '整理中', detail: '', mono: false, color: '#5fbf9c' }
+    } else if (tier === 'working') {
+      activeStep = { state: 'active', name: 'working', label: '干活中', detail: '', mono: false, color: '#5fbf9c' }
+    } else {
+      activeStep = { state: 'active', name: 'thinking', label: '思考中', detail: '', mono: false, color: '#9a82d6' }
+    }
+    const startedAt = (sg && sg.startedAt) || now
+    return {
+      id: sid,
+      title: s.title || '未命名对话',
+      model: s.model || '',
+      agent: s.agent || '',
+      skin,
+      skinLabel: skinDef.label,
+      status: tier,
+      statusLabel: waitInfo ? (waitInfo.kind === 'form' ? '等你回答' : '等你确认') : tier === 'working' ? '干活中' : tier === 'thinking' ? '思考中' : '整理中',
+      startedAt,
+      elapsedSec: Math.max(0, Math.floor((now - startedAt) / 1000)),
+      steps: [...doneSteps, activeStep],
+    }
+  })
 }
 
 function buildState(now) {
@@ -559,6 +712,7 @@ function buildState(now) {
     const busyMoods = ['working', 'thinking', 'result', 'waiting']
     const wasBusy = busyMoods.includes(currentMood)
     const isBusy = busyMoods.includes(mood)
+    if (mood === 'idle') idleSince = now
     currentMood = mood
     // 同一次连续运行里切换阶段（干活↔思考↔整理↔等待）不重置计时，真正进入新一轮才重新开始
     if (isBusy && !wasBusy) moodSince = now
@@ -596,7 +750,7 @@ function buildState(now) {
     tasks,
     waitLabel: wait?.label || '',
     waitDetail: wait?.detail || '',
-    sessions: actives.slice(0, 4).map((s) => ({ title: s.title, model: s.model, agent: s.agent })),
+    sessions: buildSessionCards(actives, now),
     activeModels,
     skinId: effectiveSkinId,
     skinMode: config.skinMode,
@@ -607,10 +761,20 @@ function buildState(now) {
   }
 }
 
+const ACTIVE_MOODS = new Set(['working', 'thinking', 'result', 'waiting', 'success', 'error'])
+
 function publishState(force = false) {
   const now = Date.now()
   const state = buildState(now)
   latestState = state
+  if (config.petVisible) {
+    if (autoHidden && ACTIVE_MOODS.has(state.mood)) {
+      wakePet(false)
+    } else if (!autoHidden && state.mood === 'idle' && config.idleSleepMinutes > 0) {
+      if (!idleSince) idleSince = now
+      if (now - idleSince >= config.idleSleepMinutes * 60_000) hibernatePet()
+    }
+  }
   const key = JSON.stringify({ ...state, updatedAt: 0, since: state.since, now: 0 })
   if (force || key !== lastPublishKey || now - lastPublishAt > 1000) {
     lastPublishKey = key
@@ -623,13 +787,78 @@ function publishState(force = false) {
   }
 }
 
+function waitingItemsForPayload(now) {
+  const items = []
+  for (const [sid, info] of awaitingInfo) {
+    if (!info) continue
+    const meta = metaFor(sid)
+    const skin = skinForModel(meta.model) || effectiveSkinId
+    const base = {
+      key: `${info.kind === 'form' ? 'f' : 'p'}:${info.requestId || info.formId || sid}`,
+      sessionId: sid,
+      sessionTitle: meta.title || lastActiveTitle || '未命名对话',
+      skin,
+      at: info.at || now,
+    }
+    if (info.kind === 'permission') {
+      items.push({
+        ...base,
+        kind: 'permission',
+        requestId: info.requestId || '',
+        action: info.action || '',
+        actionLabel: info.actionLabel || '确认操作',
+        resources: Array.isArray(info.resources) ? info.resources : [],
+        message: info.message || '',
+      })
+    } else {
+      items.push({
+        ...base,
+        kind: 'question',
+        formId: info.formId || '',
+        title: info.title || '回答提问',
+        fields: Array.isArray(info.fields) ? info.fields : [],
+      })
+    }
+  }
+  items.sort((a, b) => (a.at || 0) - (b.at || 0))
+  return items
+}
+
+function noticeForPayload(now) {
+  if (!lastResult) return null
+  if (dismissedResultIds.has(lastResult.id)) return null
+  if (now - lastResult.at > 15 * 60_000) return null
+  return lastResult
+}
+
+function isOfflineNow() {
+  return connectErrors >= 2 && !sseConnected
+}
+
+function serverUrlForDisplay() {
+  try {
+    return currentServer().url
+  } catch {
+    return config.opencodeUrl || '本机服务'
+  }
+}
+
 function menubarPayload() {
   const s = latestState
+  const now = Date.now()
   const skin = SKINS[effectiveSkinId] || SKINS.deepseek
+  const offlineOn = isOfflineNow()
   return {
     ...s,
-    now: Date.now(),
-    petVisible: Boolean(config.petVisible),
+    now,
+    heroSkin: effectiveSkinId,
+    heroLabel: skin.label,
+    waiting: waitingItemsForPayload(now),
+    notice: noticeForPayload(now),
+    offline: offlineOn ? { error: offlineError || s.error || '连接失败', url: serverUrlForDisplay() } : null,
+    petVisible: Boolean(config.petVisible && !autoHidden),
+    autoHidden: Boolean(autoHidden),
+    idleSleepMinutes: config.idleSleepMinutes,
     alwaysOnTop: Boolean(config.alwaysOnTop),
     loginAtStartup: Boolean(app.getLoginItemSettings().openAtLogin),
     tokenHubUrl: config.tokenHubUrl || '',
@@ -658,6 +887,7 @@ function settingsPayload() {
     skinId: config.skinId,
     effectiveSkinId,
     scale: config.scale,
+    idleSleepMinutes: config.idleSleepMinutes,
     skins: Object.entries(SKINS).map(([id, def]) => ({ id, ...def })),
     activeModels: s.activeModels || [],
     mood: s.mood || 'connecting',
@@ -690,7 +920,7 @@ function refreshTray() {
   const skinLabel = (SKINS[effectiveSkinId] || SKINS.deepseek).label
   const activeModels = s.activeModels || []
   const modelsLine = activeModels.map((m) => m.modelLabel || m.label).join('、')
-  const menuKey = [mood, s.title, s.model, s.tool, s.count, s.error, config.petVisible, config.alwaysOnTop, loginAtStartup, effectiveSkinId, config.skinMode, modelsLine, config.tokenHubUrl].join('|')
+  const menuKey = [mood, s.title, s.model, s.tool, s.count, s.error, config.petVisible && !autoHidden, config.alwaysOnTop, loginAtStartup, effectiveSkinId, config.skinMode, modelsLine, config.tokenHubUrl, config.idleSleepMinutes].join('|')
   if (menuKey === lastMenuKey) return
   lastMenuKey = menuKey
 
@@ -711,8 +941,12 @@ function refreshTray() {
     { type: 'separator' },
     { label: '设置…', click: () => openSettingsWindow() },
     {
-      label: config.petVisible ? '隐藏桌面宠物' : '显示桌面宠物',
-      click: () => setPetVisible(!config.petVisible),
+      label: !config.petVisible ? '显示桌面宠物' : (autoHidden ? '唤醒桌面宠物' : '隐藏桌面宠物'),
+      click: () => {
+        if (!config.petVisible) setPetVisible(true)
+        else if (autoHidden) wakePet(true)
+        else setPetVisible(false)
+      },
     },
     {
       label: '窗口置顶',
@@ -735,14 +969,65 @@ function refreshTray() {
   ])
 }
 
+function sendPetHibernation(payload) {
+  if (!petWin || petWin.isDestroyed()) return
+  petWin.webContents.send('pet:hibernation', payload)
+}
+
+function hibernatePet() {
+  if (autoHidden || !config.petVisible) return
+  autoHidden = true
+  idleSince = 0
+  sendPetHibernation('out')
+  if (hibernateTimer) clearTimeout(hibernateTimer)
+  hibernateTimer = setTimeout(() => {
+    hibernateTimer = null
+    if (autoHidden && petWin && !petWin.isDestroyed()) petWin.hide()
+  }, 240)
+  lastMenuKey = ''
+  refreshTray()
+  notifySettingsWindow()
+}
+
+function wakePet(manual) {
+  if (!autoHidden) return
+  autoHidden = false
+  if (hibernateTimer) {
+    clearTimeout(hibernateTimer)
+    hibernateTimer = null
+  }
+  if (!petWin || petWin.isDestroyed()) return
+  if (config.petVisible) {
+    if (!petWin.isVisible()) petWin.showInactive()
+    sendPetHibernation({ phase: 'in', resetIdle: Boolean(manual) })
+    if (manual) idleSince = Date.now()
+  }
+  lastMenuKey = ''
+  refreshTray()
+  notifySettingsWindow()
+}
+
 function setPetVisible(visible) {
   config.petVisible = visible
   saveConfig()
-  if (!petWin || petWin.isDestroyed()) return
-  if (visible) petWin.showInactive()
-  else petWin.hide()
+  autoHidden = false
+  if (hibernateTimer) {
+    clearTimeout(hibernateTimer)
+    hibernateTimer = null
+  }
+  if (petWin && !petWin.isDestroyed()) {
+    if (visible) {
+      idleSince = Date.now()
+      petWin.showInactive()
+      sendPetHibernation({ phase: 'in', resetIdle: true })
+    } else {
+      petWin.hide()
+      sendPetHibernation('reset')
+    }
+  }
   lastMenuKey = ''
   refreshTray()
+  notifySettingsWindow()
 }
 
 function setAlwaysOnTop(enabled) {
@@ -948,6 +1233,33 @@ async function ocGet(path, timeoutMs = 4000) {
   }
 }
 
+async function ocPost(path, body, timeoutMs = 5000) {
+  const server = currentServer()
+  const ac = new AbortController()
+  const timer = setTimeout(() => ac.abort(), timeoutMs)
+  try {
+    const res = await fetch(`${server.url}${path}`, {
+      method: 'POST',
+      signal: ac.signal,
+      cache: 'no-store',
+      headers: {
+        accept: 'application/json',
+        'content-type': 'application/json',
+        authorization: authHeader(server.password),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+    if (!res.ok) {
+      const text = await res.text().catch(() => '')
+      throw new Error(`HTTP ${res.status}${text ? ` ${text.slice(0, 120)}` : ''}`)
+    }
+    if (res.status === 204) return null
+    return await res.json().catch(() => null)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 async function syncSessionsMeta() {
   try {
     const res = await ocGet('/api/session?limit=40')
@@ -976,7 +1288,7 @@ async function syncActive(force = false) {
     const now = Date.now()
     for (const sid of activeIds) {
       running.add(sid)
-      ensureSig(sid)
+      ensureSig(sid, now)
     }
     for (const sid of [...running]) {
       if (!activeIds.has(sid)) {
@@ -999,14 +1311,22 @@ async function syncActive(force = false) {
         if (Array.isArray(f?.data)) {
           for (const form of f.data) {
             const fsid = typeof form?.sessionID === 'string' && form.sessionID ? form.sessionID : sid
-            waiting.set(fsid, formWaitInfo(form))
+            waiting.set(fsid, formWaitInfo(form, sid))
           }
         }
       } catch {}
     }
+    const prevAwaiting = new Map(awaitingInfo)
     awaitingSessions.clear()
     awaitingInfo.clear()
-    for (const [sid, info] of waiting) setAwaiting(sid, info, now)
+    for (const [sid, info] of waiting) {
+      const prev = prevAwaiting.get(sid)
+      const same = prev && prev.kind === info.kind && (
+        (info.kind === 'permission' && info.requestId && prev.requestId === info.requestId) ||
+        (info.kind === 'form' && info.formId && prev.formId === info.formId)
+      )
+      setAwaiting(sid, info, same && prev.at ? prev.at : now)
+    }
     lastSyncOk = now
     syncedOnce = true
     if (force) publishState(true)
@@ -1041,6 +1361,8 @@ function markError(err) {
     awaitingInfo.clear()
     sig.clear()
     toolStats.clear()
+    sessionSteps.clear()
+    pendingFailureDetail.clear()
     curTier = null
     cand = null
     pending = null
@@ -1080,7 +1402,7 @@ function handleEvent(event) {
     if (sid) {
       setAwaiting(sid, permissionWaitInfo(data), now)
       running.add(sid)
-      ensureSig(sid)
+      ensureSig(sid, now)
       lastAnyActivity = now
       rememberActive(sid)
       publishState(true)
@@ -1091,18 +1413,30 @@ function handleEvent(event) {
     const form = data.form && typeof data.form === 'object' ? data.form : {}
     const sid = form.sessionID || data.sessionID
     if (sid) {
-      setAwaiting(sid, formWaitInfo(form), now)
+      setAwaiting(sid, formWaitInfo(form, sid), now)
       running.add(sid)
-      ensureSig(sid)
+      ensureSig(sid, now)
       lastAnyActivity = now
       rememberActive(sid)
       publishState(true)
     }
     return
   }
-  if (event.type === 'permission.replied' || event.type === 'form.replied' || event.type === 'form.cancelled') {
-    if (data.sessionID) {
-      clearAwaiting(data.sessionID)
+  if (event.type === 'permission.replied') {
+    const sid = data.sessionID
+    if (sid) {
+      const info = awaitingInfo.get(sid)
+      if (!info || info.kind !== 'permission' || !data.requestID || info.requestId === data.requestID) clearAwaiting(sid)
+      publishState(true)
+    }
+    return
+  }
+  if (event.type === 'form.replied' || event.type === 'form.cancelled') {
+    const sid = data.sessionID || (data.form && data.form.sessionID)
+    if (sid) {
+      const info = awaitingInfo.get(sid)
+      const fid = data.formID || data.formId || data.id || (data.form && data.form.id) || ''
+      if (!info || info.kind !== 'form' || !fid || info.formId === fid) clearAwaiting(sid)
       publishState(true)
     }
     return
@@ -1111,8 +1445,17 @@ function handleEvent(event) {
   const sid = data.sessionID
   if (!sid) return
   if (event.type === 'session.execution.started') {
+    const wasRunning = running.has(sid)
     running.add(sid)
-    ensureSig(sid)
+    const s = ensureSig(sid, now)
+    if (!wasRunning) {
+      s.startedAt = now
+      s.openTools = []
+      s.toolOpen = 0
+      s.lastToolName = null
+      sessionSteps.delete(sid)
+      pendingFailureDetail.delete(sid)
+    }
     lastAnyActivity = now
     rememberActive(sid)
     return
@@ -1120,6 +1463,8 @@ function handleEvent(event) {
   if (event.type === 'session.execution.succeeded' || event.type === 'session.execution.failed') {
     const ok = event.type === 'session.execution.succeeded'
     const wasActive = running.has(sid) || sig.has(sid)
+    if (!ok) pendingFailureDetail.set(sid, extractErrorDetail(data.error) || pendingFailureDetail.get(sid) || '')
+    else pendingFailureDetail.delete(sid)
     running.delete(sid)
     clearAwaiting(sid)
     if (wasActive) {
@@ -1138,11 +1483,23 @@ function handleEvent(event) {
     clearAwaiting(sid)
     sig.delete(sid)
     toolStats.delete(sid)
+    sessionSteps.delete(sid)
+    pendingFailureDetail.delete(sid)
+    publishState(true)
     return
   }
 
+  const wasRunning = running.has(sid)
   running.add(sid)
-  const s = ensureSig(sid)
+  const s = ensureSig(sid, now)
+  if (!wasRunning) {
+    s.startedAt = now
+    s.openTools = []
+    s.toolOpen = 0
+    s.lastToolName = null
+    sessionSteps.delete(sid)
+    pendingFailureDetail.delete(sid)
+  }
   lastAnyActivity = now
   rememberActive(sid)
   switch (event.type) {
@@ -1155,34 +1512,51 @@ function handleEvent(event) {
     case 'session.tool.input.started': {
       const name = typeof data.name === 'string' && data.name ? data.name : 'tool'
       const id = typeof data.id === 'string' && data.id ? data.id : `anon-${now}-${s.openTools.length}`
-      s.openTools.push({ id, name })
+      s.openTools.push({ id, name, detail: '' })
       s.toolOpen = s.openTools.length
       s.lastToolName = name
       const list = toolStats.get(sid) || []
-      list.push({ id, name, at: now })
+      list.push({ id, name, at: now, detail: '' })
       toolStats.set(sid, list.slice(-30))
+      const steps = sessionSteps.get(sid) || []
+      steps.push({ id, name, detail: '', at: now, status: 'open' })
+      sessionSteps.set(sid, steps.slice(-6))
       break
     }
     case 'session.tool.called': {
       const id = typeof data.id === 'string' ? data.id : ''
       const idx = id ? s.openTools.findIndex((t) => t.id === id) : -1
+      const target = idx >= 0 ? effectiveToolName(s.openTools[idx].name, data.input) : ''
+      const detail = idx >= 0 ? toolInputDetail(target, data.input) : ''
       if (idx >= 0) {
         const tool = s.openTools[idx]
-        const target = effectiveToolName(tool.name, data.input)
         if (target !== tool.name) {
           tool.name = target
           if (idx === s.openTools.length - 1) s.lastToolName = target
-          const list = toolStats.get(sid)
-          if (list) {
-            const entry = [...list].reverse().find((e) => e.id === id)
-            if (entry) entry.name = target
-          }
+        }
+        tool.detail = detail
+      }
+      const list = toolStats.get(sid)
+      if (list && id) {
+        const entry = [...list].reverse().find((e) => e.id === id)
+        if (entry && idx >= 0) {
+          entry.name = target
+          entry.detail = detail
+        }
+      }
+      const steps = sessionSteps.get(sid)
+      if (steps && idx >= 0) {
+        const entry = (id && [...steps].reverse().find((e) => e.id === id)) || steps[steps.length - 1]
+        if (entry) {
+          entry.name = target
+          entry.detail = detail
         }
       }
       break
     }
     case 'session.tool.success':
     case 'session.tool.failed': {
+      const ok = event.type === 'session.tool.success'
       const id = typeof data.id === 'string' ? data.id : ''
       let removed = null
       let idx = id ? s.openTools.findIndex((t) => t.id === id) : -1
@@ -1191,6 +1565,18 @@ function handleEvent(event) {
       if (removed) s.lastToolName = removed.name
       s.toolOpen = s.openTools.length
       s.lastToolEnd = now
+      const steps = sessionSteps.get(sid)
+      if (steps) {
+        const entry = (id && [...steps].reverse().find((e) => e.id === id)) || [...steps].reverse().find((e) => e.status === 'open')
+        if (entry) {
+          entry.status = ok ? 'done' : 'failed'
+          entry.at = now
+        }
+      }
+      if (!ok) {
+        const errText = extractErrorDetail(data.error)
+        if (errText) pendingFailureDetail.set(sid, errText)
+      }
       break
     }
   }
@@ -1263,6 +1649,7 @@ function tick() {
   if (quitting) return
   const now = Date.now()
   for (const sid of [...sig.keys()]) if (!running.has(sid)) sig.delete(sid)
+  for (const sid of [...sessionSteps.keys()]) if (!running.has(sid) && !awaitingSessions.has(sid)) sessionSteps.delete(sid)
   for (const [sid, list] of toolStats) {
     const kept = list.filter((e) => now - e.at <= 90_000)
     if (kept.length) toolStats.set(sid, kept)
@@ -1370,8 +1757,8 @@ function toggleMenubarPanel() {
 
 function createMenubarWindow() {
   menubarWin = new BrowserWindow({
-    width: 392,
-    height: 580,
+    width: MENUBAR_W,
+    height: 560,
     frame: false,
     transparent: true,
     resizable: false,
@@ -1426,6 +1813,121 @@ function openOpencodeApp() {
 
 ipcMain.handle('menubar:get-state', () => menubarPayload())
 
+ipcMain.on('menubar:resize', (_event, height) => {
+  if (!menubarWin || menubarWin.isDestroyed()) return
+  const next = Math.round(Number(height))
+  if (!Number.isFinite(next) || next <= 0) return
+  const b = menubarWin.getBounds()
+  const display = screen.getDisplayNearestPoint({ x: b.x, y: b.y })
+  const maxH = Math.max(220, display.workArea.height - 16)
+  const targetH = Math.max(150, Math.min(next, maxH))
+  if (b.height === targetH && b.width === MENUBAR_W) return
+  menubarWin.setResizable(true)
+  menubarWin.setSize(MENUBAR_W, targetH)
+  menubarWin.setResizable(false)
+  positionMenubarPanel()
+})
+
+async function handleMenubarCommand(name, payload) {
+  const p = payload && typeof payload === 'object' ? payload : {}
+  if (name === 'open-opencode') {
+    openOpencodeApp()
+    hideMenubarPanel()
+    return { ok: true }
+  }
+  if (name === 'settings') {
+    hideMenubarPanel()
+    openSettingsWindow()
+    return { ok: true }
+  }
+  if (name === 'quit') {
+    setImmediate(() => app.quit())
+    return { ok: true }
+  }
+  if (name === 'toggle-pet') {
+    if (config.petVisible) {
+      if (autoHidden) wakePet(true)
+      else setPetVisible(false)
+    } else {
+      setPetVisible(true)
+    }
+    publishState(true)
+    return { ok: true, petVisible: Boolean(config.petVisible && !autoHidden) }
+  }
+  if (name === 'toggle-top') {
+    setAlwaysOnTop(!config.alwaysOnTop)
+    publishState(true)
+    return { ok: true, alwaysOnTop: Boolean(config.alwaysOnTop) }
+  }
+  if (name === 'toggle-login') {
+    setLoginAtStartup(!app.getLoginItemSettings().openAtLogin)
+    publishState(true)
+    return { ok: true }
+  }
+  if (name === 'dismiss-notice') {
+    if (p.id) dismissedResultIds.add(String(p.id))
+    publishState(true)
+    return { ok: true }
+  }
+  if (name === 'retry') {
+    restartConnection()
+    return { ok: true }
+  }
+  if (name === 'refresh') {
+    void syncActive(true)
+    void syncSessionsMeta()
+    return { ok: true }
+  }
+  if (name === 'permission-reply') {
+    const sessionId = typeof p.sessionId === 'string' ? p.sessionId : ''
+    const requestId = typeof p.requestId === 'string' ? p.requestId : ''
+    const decision = p.decision === 'always' || p.decision === 'reject' ? p.decision : p.decision === 'once' ? 'once' : ''
+    if (!sessionId || !requestId || !decision) return { ok: false, message: '权限请求信息不完整' }
+    await ocPost(`/api/session/${encodeURIComponent(sessionId)}/permission/${encodeURIComponent(requestId)}/reply`, { decision, message: null })
+    const info = awaitingInfo.get(sessionId)
+    if (info && info.kind === 'permission' && info.requestId === requestId) clearAwaiting(sessionId)
+    publishState(true)
+    void syncActive(true)
+    return { ok: true }
+  }
+  if (name === 'form-reply') {
+    const sessionId = typeof p.sessionId === 'string' ? p.sessionId : ''
+    const formId = typeof p.formId === 'string' ? p.formId : ''
+    const answer = p.answer && typeof p.answer === 'object' && !Array.isArray(p.answer) ? p.answer : null
+    if (!sessionId || !formId || !answer) return { ok: false, message: '回答信息不完整' }
+    await ocPost(`/api/session/${encodeURIComponent(sessionId)}/form/${encodeURIComponent(formId)}/reply`, { answer })
+    const info = awaitingInfo.get(sessionId)
+    if (info && info.kind === 'form' && info.formId === formId) clearAwaiting(sessionId)
+    publishState(true)
+    void syncActive(true)
+    return { ok: true }
+  }
+  if (name === 'interrupt-session') {
+    const sessionId = typeof p.sessionId === 'string' ? p.sessionId : ''
+    if (!sessionId) return { ok: false, message: '缺少会话信息' }
+    await ocPost(`/api/session/${encodeURIComponent(sessionId)}/interrupt`)
+    running.delete(sessionId)
+    clearAwaiting(sessionId)
+    sig.delete(sessionId)
+    sessionSteps.delete(sessionId)
+    pendingFailureDetail.delete(sessionId)
+    publishState(true)
+    setTimeout(() => void syncActive(true), 400)
+    return { ok: true }
+  }
+  return { ok: false, message: '未知操作' }
+}
+
+ipcMain.handle('menubar:command', async (_event, name, payload) => {
+  try {
+    return await handleMenubarCommand(name, payload)
+  } catch (err) {
+    logError(`menubar command ${name} failed: ${err?.message || err}`)
+    const message = err?.name === 'AbortError' ? '请求超时' : err?.message || '操作失败'
+    return { ok: false, message }
+  }
+})
+
 ipcMain.on('menubar:action', (_event, action) => {
   if (action === 'open-opencode') {
     openOpencodeApp()
@@ -1434,7 +1936,12 @@ ipcMain.on('menubar:action', (_event, action) => {
     hideMenubarPanel()
     openSettingsWindow()
   } else if (action === 'toggle-pet') {
-    setPetVisible(!config.petVisible)
+    if (config.petVisible) {
+      if (autoHidden) wakePet(true)
+      else setPetVisible(false)
+    } else {
+      setPetVisible(true)
+    }
   } else if (action === 'toggle-top') {
     setAlwaysOnTop(!config.alwaysOnTop)
   } else if (action === 'toggle-login') {
@@ -1462,6 +1969,7 @@ ipcMain.handle('settings:update', (_event, patch) => {
   let scaleChanged = false
   let skinConfigChanged = false
   let connectionChanged = false
+  let sleepChanged = false
   if (patch && typeof patch === 'object') {
     if (patch.connectionMode === 'local' || patch.connectionMode === 'custom') {
       if (config.connectionMode !== patch.connectionMode) {
@@ -1503,8 +2011,17 @@ ipcMain.handle('settings:update', (_event, patch) => {
         scaleChanged = true
       }
     }
+    if (typeof patch.idleSleepMinutes === 'number' && Number.isFinite(patch.idleSleepMinutes)) {
+      const next = Math.min(120, Math.max(0, Math.round(patch.idleSleepMinutes)))
+      if (next !== config.idleSleepMinutes) {
+        config.idleSleepMinutes = next
+        sleepChanged = true
+        idleSince = Date.now()
+      }
+    }
   }
   saveConfig()
+  if (sleepChanged && autoHidden && config.idleSleepMinutes === 0) wakePet(true)
   if (skinConfigChanged) {
     pendingSkin = null
     pendingSkinSince = 0
@@ -1629,4 +2146,5 @@ app.on('before-quit', () => {
   if (syncTimer) clearTimeout(syncTimer)
   if (metaTimer) clearTimeout(metaTimer)
   if (dragTimer) clearInterval(dragTimer)
+  if (hibernateTimer) clearTimeout(hibernateTimer)
 })
