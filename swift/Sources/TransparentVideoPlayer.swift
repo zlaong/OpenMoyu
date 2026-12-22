@@ -10,7 +10,8 @@ import CoreVideo
 ///   由 Metal shader 直接做 YUV→RGB + alpha 合成，避开 HEVC-alpha 慢路径和 BGRA 软件转换；
 /// - 旧版素材：AVAssetReader 解 HEVC-alpha 输出 BGRA，同样经 Metal 直出 CAMetalLayer。
 final class TransparentVideoPlayer: NSObject {
-    let layer: CAMetalLayer
+    /// 容器层：内部维护两块 CAMetalLayer 做双缓冲，切动画时新画面渲染完成后再原子替换，避免旧画面被新裁剪框拉伸抖动
+    let layer: CALayer
 
     private struct QueuedFrame {
         let color: CVPixelBuffer
@@ -46,6 +47,13 @@ final class TransparentVideoPlayer: NSObject {
 
     private let maxQueuedFrames = 6
     private var renderedFrames = 0
+    private var metalLayers: [CAMetalLayer] = []
+    private var layerCrops: [CGRect] = [CGRect(x: 0, y: 0, width: 1, height: 1), CGRect(x: 0, y: 0, width: 1, height: 1)]
+    private var stageBounds: CGRect = .zero
+    private var stageScale: CGFloat = 1
+    private var activeIndex: Int = -1
+    private var renderIndex: Int = 0
+    private var swapToken: Int = 0
 
     override init() {
         // 双显卡 Intel Mac 上 MTLCreateSystemDefaultDevice() 会默认拿独显，唤醒独显耗电发热明显。
@@ -107,17 +115,28 @@ final class TransparentVideoPlayer: NSObject {
         self.pipelineLegacy = makePipeline("flegacy")
         self.pipelineYUV = makePipeline("fyuv")
 
-        let l = CAMetalLayer()
-        l.device = device
-        l.pixelFormat = .bgra8Unorm
-        l.framebufferOnly = true
-        l.isOpaque = false
-        l.backgroundColor = NSColor.clear.cgColor
-        l.contentsGravity = .resize
-        l.maximumDrawableCount = 3
-        l.presentsWithTransaction = false
-        l.allowsNextDrawableTimeout = false
-        self.layer = l
+        let container = CALayer()
+        container.isOpaque = false
+        container.backgroundColor = NSColor.clear.cgColor
+        container.masksToBounds = false
+        self.layer = container
+        var created: [CAMetalLayer] = []
+        for _ in 0..<2 {
+            let l = CAMetalLayer()
+            l.device = device
+            l.pixelFormat = .bgra8Unorm
+            l.framebufferOnly = true
+            l.isOpaque = false
+            l.backgroundColor = NSColor.clear.cgColor
+            l.contentsGravity = .resize
+            l.maximumDrawableCount = 3
+            l.presentsWithTransaction = false
+            l.allowsNextDrawableTimeout = false
+            l.isHidden = true
+            container.addSublayer(l)
+            created.append(l)
+        }
+        self.metalLayers = created
         super.init()
         CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &textureCache)
         var link: CVDisplayLink?
@@ -172,38 +191,61 @@ final class TransparentVideoPlayer: NSObject {
         }
     }
 
-    func updateLayout(bounds: CGRect, scale: CGFloat, crop: CGRect) {
-        guard bounds.width > 0, bounds.height > 0 else { return }
+    private func normalizedCrop(_ crop: CGRect) -> CGRect {
         let cx = max(0, min(1, crop.minX))
         let cy = max(0, min(1, crop.minY))
-        let c = CGRect(
-            origin: CGPoint(x: cx, y: cy),
-            size: CGSize(width: max(0.01, min(1 - cx, crop.width)),
-                         height: max(0.01, min(1 - cy, crop.height)))
-        )
-        // crop 以左上角为原点；CALayer 坐标原点在左下角。视频本身已按裁剪框预裁，这里只负责摆回原画布位置
+        return CGRect(origin: CGPoint(x: cx, y: cy),
+                      size: CGSize(width: max(0.01, min(1 - cx, crop.width)),
+                                   height: max(0.01, min(1 - cy, crop.height))))
+    }
+
+    private func configureLayer(_ index: Int, crop: CGRect) {
+        guard index >= 0, index < metalLayers.count, stageBounds.width > 0, stageBounds.height > 0 else { return }
+        let c = normalizedCrop(crop)
+        layerCrops[index] = c
         let frame = CGRect(
-            origin: CGPoint(x: bounds.minX + c.minX * bounds.width,
-                            y: bounds.minY + (1 - c.maxY) * bounds.height),
-            size: CGSize(width: c.width * bounds.width,
-                         height: c.height * bounds.height)
+            origin: CGPoint(x: stageBounds.minX + c.minX * stageBounds.width,
+                            y: stageBounds.minY + (1 - c.maxY) * stageBounds.height),
+            size: CGSize(width: c.width * stageBounds.width,
+                         height: c.height * stageBounds.height)
         )
+        let l = metalLayers[index]
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        layer.frame = frame
-        layer.contentsScale = scale
-        let w = max(1, Int((frame.width * scale).rounded()))
-        let h = max(1, Int((frame.height * scale).rounded()))
-        if Int(layer.drawableSize.width) != w || Int(layer.drawableSize.height) != h {
-            layer.drawableSize = CGSize(width: w, height: h)
+        l.frame = frame
+        l.contentsScale = stageScale
+        let w = max(1, Int((frame.width * stageScale).rounded()))
+        let h = max(1, Int((frame.height * stageScale).rounded()))
+        if Int(l.drawableSize.width) != w || Int(l.drawableSize.height) != h {
+            l.drawableSize = CGSize(width: w, height: h)
         }
         CATransaction.commit()
     }
 
-    func play(url: URL, alphaURL: URL?, loop: Bool, onEnded: @escaping () -> Void) {
+    func updateContainerLayout(bounds: CGRect, scale: CGFloat) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        stageBounds = bounds
+        stageScale = scale
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.frame = bounds
+        layer.contentsScale = scale
+        for i in 0..<metalLayers.count {
+            if metalLayers[i].frame.width > 0 { configureLayer(i, crop: layerCrops[i]) }
+        }
+        CATransaction.commit()
+    }
+
+    func play(url: URL, alphaURL: URL?, loop: Bool, crop: CGRect, onEnded: @escaping () -> Void) {
+        // 在隐藏的备用层上按新裁剪框排版并渲染首帧，首帧真正呈现后再替换当前可见层
+        let target = activeIndex < 0 ? 0 : (1 - activeIndex)
+        configureLayer(target, crop: crop)
+        metalLayers[target].isHidden = true
+        swapToken += 1
         cond.lock()
         gen += 1
         let g = gen
+        renderIndex = target
         frames.removeAll()
         pending = nil
         loopFlag = loop
@@ -454,6 +496,7 @@ final class TransparentVideoPlayer: NSObject {
         }
         let callback = onEnded
         let curGen = gen
+        let targetIdx = renderIndex
         if shouldEnd {
             active = false
             onEnded = nil
@@ -469,11 +512,26 @@ final class TransparentVideoPlayer: NSObject {
             return
         }
         cond.unlock()
-        if let frame = toDraw, render(frame) {
+        if let frame = toDraw, render(frame, layerIndex: targetIdx, gen: curGen) {
             cond.lock()
             if let p = pending, p.color === frame.color { pending = nil }
             cond.unlock()
         }
+    }
+
+    private func revealIfReady(index: Int, gen g: Int) {
+        cond.lock()
+        let ok = (gen == g && renderIndex == index && activeIndex != index)
+        cond.unlock()
+        guard ok else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        metalLayers[index].isHidden = false
+        if activeIndex >= 0, activeIndex < metalLayers.count {
+            metalLayers[activeIndex].isHidden = true
+        }
+        activeIndex = index
+        CATransaction.commit()
     }
 
     private func planeTexture(_ cache: CVMetalTextureCache, _ pb: CVPixelBuffer,
@@ -488,9 +546,11 @@ final class TransparentVideoPlayer: NSObject {
         return (cv, tex)
     }
 
-    private func render(_ frame: QueuedFrame) -> Bool {
-        guard layer.drawableSize.width > 0, layer.drawableSize.height > 0,
-              let cache = textureCache, let drawable = layer.nextDrawable() else { return false }
+    private func render(_ frame: QueuedFrame, layerIndex: Int, gen g: Int) -> Bool {
+        guard layerIndex >= 0, layerIndex < metalLayers.count else { return false }
+        let targetLayer = metalLayers[layerIndex]
+        guard targetLayer.drawableSize.width > 0, targetLayer.drawableSize.height > 0,
+              let cache = textureCache, let drawable = targetLayer.nextDrawable() else { return false }
         let rp = MTLRenderPassDescriptor()
         rp.colorAttachments[0].texture = drawable.texture
         rp.colorAttachments[0].loadAction = .clear
@@ -514,7 +574,10 @@ final class TransparentVideoPlayer: NSObject {
             enc.endEncoding()
             cb.present(drawable)
             let keep = (cy, cuv, ca, frame.color, aBuf)
-            cb.addCompletedHandler { _ in withExtendedLifetime(keep) {} }
+            cb.addCompletedHandler { [weak self] _ in
+                withExtendedLifetime(keep) {}
+                DispatchQueue.main.async { self?.revealIfReady(index: layerIndex, gen: g) }
+            }
             cb.commit()
             renderedFrames += 1
             if renderedFrames % 120 == 0 { CVMetalTextureCacheFlush(cache, 0) }
@@ -536,7 +599,10 @@ final class TransparentVideoPlayer: NSObject {
         enc.endEncoding()
         cb.present(drawable)
         let keep = (ctex, frame.color)
-        cb.addCompletedHandler { _ in withExtendedLifetime(keep) {} }
+        cb.addCompletedHandler { [weak self] _ in
+            withExtendedLifetime(keep) {}
+            DispatchQueue.main.async { self?.revealIfReady(index: layerIndex, gen: g) }
+        }
         cb.commit()
         renderedFrames += 1
         if renderedFrames % 120 == 0 { CVMetalTextureCacheFlush(cache, 0) }

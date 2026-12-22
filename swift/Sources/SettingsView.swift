@@ -75,7 +75,7 @@ private final class PreviewVideoNSView: NSView {
         let b = bounds
         guard b.width > 0, b.height > 0 else { return }
         let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        player.updateLayout(bounds: b, scale: backing, crop: currentCrop)
+        player.updateContainerLayout(bounds: b, scale: backing)
     }
 
     private func syncPlaybackState() {
@@ -94,7 +94,7 @@ private final class PreviewVideoNSView: NSView {
         currentCrop = crop ?? CGRect(x: 0, y: 0, width: 1, height: 1)
         shouldPlay = true
         updateLayout()
-        player.play(url: url, alphaURL: alphaURL, loop: loop) {}
+        player.play(url: url, alphaURL: alphaURL, loop: loop, crop: currentCrop) {}
         syncPlaybackState()
     }
 }

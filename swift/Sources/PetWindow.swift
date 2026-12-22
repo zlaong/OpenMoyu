@@ -786,7 +786,7 @@ final class PetView: NSView {
     private func syncVideoLayout() {
         guard stageView.bounds.width > 0, stageView.bounds.height > 0 else { return }
         let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        videoPlayer.updateLayout(bounds: stageView.bounds, scale: backing * 1.2, crop: videoCrop)
+        videoPlayer.updateContainerLayout(bounds: stageView.bounds, scale: backing * 1.2)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -1188,9 +1188,8 @@ final class PetView: NSView {
     }
 
     func playVideo(url: URL, alphaURL: URL?, loop: Bool, crop: CGRect?, onEnded: @escaping () -> Void) {
-        videoCrop = crop ?? CGRect(x: 0, y: 0, width: 1, height: 1)
-        syncVideoLayout()
-        videoPlayer.play(url: url, alphaURL: alphaURL, loop: loop, onEnded: onEnded)
+        videoPlayer.play(url: url, alphaURL: alphaURL, loop: loop,
+                         crop: crop ?? CGRect(x: 0, y: 0, width: 1, height: 1), onEnded: onEnded)
     }
 
     func pauseVideo() {
