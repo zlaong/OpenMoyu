@@ -242,8 +242,8 @@ final class BubbleView: NSView {
 
         for (layer, idx) in waveLayers {
             let anim = CAKeyframeAnimation(keyPath: "transform.translation.y")
-            anim.values = [0, 3 * s * sign, 0, 0]
-            anim.keyTimes = [0, 0.3, 0.6, 1]
+            anim.values = [NSNumber(value: 0.0), NSNumber(value: Double(3 * s * sign)), NSNumber(value: 0.0), NSNumber(value: 0.0)]
+            anim.keyTimes = [0.0, 0.3, 0.6, 1.0]
             anim.duration = 1.2
             anim.beginTime = now + Double(idx) * 0.08
             anim.repeatCount = .infinity
@@ -252,6 +252,7 @@ final class BubbleView: NSView {
                 CAMediaTimingFunction(name: .easeInEaseOut),
                 CAMediaTimingFunction(name: .linear),
             ]
+            anim.fillMode = .both
             anim.isRemovedOnCompletion = false
             layer.add(anim, forKey: "wave")
         }
@@ -626,7 +627,6 @@ final class BubbleView: NSView {
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
         clearForegroundLayers()
         root.isGeometryFlipped = false
         let outline = BubbleView.outlineW * s
@@ -719,6 +719,7 @@ final class BubbleView: NSView {
         }
 
         fgKey = key
+        CATransaction.commit()
         applyLayerAnimations()
     }
 
