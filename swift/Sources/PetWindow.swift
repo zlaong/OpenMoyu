@@ -231,36 +231,91 @@ final class BubbleView: NSView {
         }
     }
 
-    private func animationInterval(for mood: Mood) -> TimeInterval {
-        switch mood {
-        case .working: return 1.0 / 24.0          // 波浪/扳手需要流畅
-        case .thinking, .waiting: return 1.0 / 8.0 // 图标每 0.3s 闪一次
-        case .error, .success: return 1.0 / 12.0   // 步进抖动/彩带
-        default: return 1.0 / 12.0
-        }
-    }
+    /// 气泡动效全部交给 Core Animation，主线程不再挂 24fps 定时器反复提交事务
+    func syncAnimation() {}
 
-    /// 根据状态启停动效；同状态复用定时器，避免刷新重置相位造成闪动
-    func syncAnimation() {
-        guard visible, needsAnimation() else {
-            animTimer?.invalidate()
-            animTimer = nil
-            animMood = nil
-            animInterval = 0
-            return
+    private func applyLayerAnimations() {
+        guard visible, needsAnimation() else { return }
+        let s = uiScale
+        let sign: CGFloat = (foreground.layer?.isGeometryFlipped ?? false) ? -1 : 1
+        let now = CACurrentMediaTime()
+
+        for (layer, idx) in waveLayers {
+            let anim = CAKeyframeAnimation(keyPath: "transform.translation.y")
+            anim.values = [0, 3 * s * sign, 0, 0]
+            anim.keyTimes = [0, 0.3, 0.6, 1]
+            anim.duration = 1.2
+            anim.beginTime = now + Double(idx) * 0.08
+            anim.repeatCount = .infinity
+            anim.timingFunctions = [
+                CAMediaTimingFunction(name: .easeInEaseOut),
+                CAMediaTimingFunction(name: .easeInEaseOut),
+                CAMediaTimingFunction(name: .linear),
+            ]
+            anim.isRemovedOnCompletion = false
+            layer.add(anim, forKey: "wave")
         }
-        let interval = animationInterval(for: mood)
-        if animTimer != nil && animMood == mood && abs(animInterval - interval) < 0.0001 { return }
-        animTimer?.invalidate()
-        animMood = mood
-        animInterval = interval
-        animStart = nowSec()
-        let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
-            guard let self = self, self.visible else { return }
-            self.updateLayerAnimations()
+
+        if let icon = statusIconLayer {
+            switch mood {
+            case .working:
+                let anim = CAKeyframeAnimation(keyPath: "transform.translation.y")
+                anim.values = [0, 0.5 * s * sign, 1 * s * sign, 0.5 * s * sign]
+                anim.keyTimes = [0, 0.25, 0.5, 0.75, 1]
+                anim.calculationMode = .discrete
+                anim.duration = 1.0
+                anim.repeatCount = .infinity
+                icon.add(anim, forKey: "bob")
+            case .thinking, .waiting:
+                let anim = CAKeyframeAnimation(keyPath: "opacity")
+                anim.values = [1, 0.35, 1]
+                anim.keyTimes = [0, 0.25, 0.75, 1]
+                anim.calculationMode = .discrete
+                anim.duration = 0.6
+                anim.repeatCount = .infinity
+                icon.add(anim, forKey: "blink")
+            case .error:
+                let anim = CAKeyframeAnimation(keyPath: "transform.translation.x")
+                anim.values = [0, 1 * s, 0]
+                anim.keyTimes = [0, 0.25, 0.75, 1]
+                anim.calculationMode = .discrete
+                anim.duration = 0.4
+                anim.repeatCount = .infinity
+                icon.add(anim, forKey: "shake")
+            case .success:
+                let anim = CAKeyframeAnimation(keyPath: "transform.translation.y")
+                let vals: [CGFloat] = [0, 0.75, 1.5, 2.25, 3, 2.25, 1.5, 0.75]
+                anim.values = vals.map { $0 * s * sign }
+                anim.keyTimes = (0..<8).map { NSNumber(value: Double($0) / 8.0) } + [NSNumber(value: 1.0)]
+                anim.calculationMode = .discrete
+                anim.duration = 0.8
+                anim.repeatCount = .infinity
+                icon.add(anim, forKey: "hop")
+            default:
+                break
+            }
         }
-        RunLoop.main.add(t, forMode: .common)
-        animTimer = t
+
+        for (layer, base, off, idx) in confettiLayers {
+            let end = CGPoint(x: base.x + off.0 * 7.0 / 8.0, y: base.y + off.1 * 7.0 / 8.0)
+            let move = CAKeyframeAnimation(keyPath: "position")
+            move.values = [NSValue(point: base), NSValue(point: end), NSValue(point: end)]
+            move.keyTimes = [0, 0.875, 1]
+            move.duration = 1.6
+            let fade = CAKeyframeAnimation(keyPath: "opacity")
+            fade.values = [1, 1, 0]
+            fade.keyTimes = [0, 0.7, 1]
+            fade.duration = 1.6
+            let group = CAAnimationGroup()
+            group.animations = [move, fade]
+            group.duration = 1.6
+            group.beginTime = now + Double(idx) * 0.08
+            group.repeatCount = .infinity
+            group.isRemovedOnCompletion = false
+            layer.position = base
+            layer.opacity = 1
+            layer.add(group, forKey: "confetti")
+        }
     }
 
     // ---------- 动效计算（时间驱动，对应原型里的 CSS 关键帧） ----------
@@ -664,7 +719,7 @@ final class BubbleView: NSView {
         }
 
         fgKey = key
-        updateLayerAnimations()
+        applyLayerAnimations()
     }
 
     func updateLayerAnimations() {

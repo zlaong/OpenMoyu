@@ -1858,8 +1858,22 @@ final class PetController: NSObject, ObservableObject {
         panel.contentView = petView
         petView.applyLayout(scale: CGFloat(config.scale))
         petWindow = panel
+        NotificationCenter.default.addObserver(self, selector: #selector(petWindowOcclusionChanged(_:)), name: NSWindow.didChangeOcclusionStateNotification, object: panel)
         if config.petVisible {
             panel.orderFrontRegardless()
+        }
+    }
+
+    @objc func petWindowOcclusionChanged(_ note: Notification) {
+        guard let win = petWindow, let obj = note.object as? NSWindow, obj === win else { return }
+        let visible = win.occlusionState.contains(.visible)
+        if visible {
+            // 桌宠重新可见时恢复当前状态动作（处于休眠退场时由唤醒流程处理）
+            if !autoHidden, config.petVisible, let cur = lastState, let def = manifest.skins[effectiveSkinId] {
+                petView.playMoodClip(cur.mood, def: def, force: true)
+            }
+        } else if !autoHidden {
+            petView.pauseVideo()
         }
     }
 
