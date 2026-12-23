@@ -694,9 +694,10 @@ struct SettingsView: View {
 
     private func clipInfo(skinId: String, clipName: String) -> (url: URL, alphaURL: URL?, crop: CGRect?)? {
         guard let def = app.manifest.skins[skinId] else { return nil }
-        guard let rel = def.files[clipName], let url = app.mediaURL(rel) else { return nil }
+        // 设置页预览尺寸很小，优选用低清档，减少预览播放器开销
+        guard let rel = def.lowFiles?[clipName] ?? def.files[clipName], let url = app.mediaURL(rel) else { return nil }
         var alphaURL: URL?
-        if let arel = def.alphaFiles?[clipName] {
+        if let arel = def.lowAlphaFiles?[clipName] ?? def.alphaFiles?[clipName] {
             alphaURL = app.mediaURL(arel)
         }
         var crop: CGRect?

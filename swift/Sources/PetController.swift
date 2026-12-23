@@ -1539,10 +1539,14 @@ final class PetController: NSObject, ObservableObject {
     }
 
     // MARK: - 视频播放
+    private var useHighResTier: Bool { config.scale > 1.25 }
+
     func playClip(_ name: String?, loop: Bool, onEnded: (() -> Void)?) {
         petView.stopRotationTimer()
-        guard let name = name, let def = manifest.skins[effectiveSkinId],
-              let rel = def.files[name], let url = mediaURL(rel) else { return }
+        guard let name = name, let def = manifest.skins[effectiveSkinId] else { return }
+        let high = useHighResTier
+        let rel = (high ? def.files[name] : (def.lowFiles?[name] ?? def.files[name]))
+        guard let rel = rel, let url = mediaURL(rel) else { return }
         clipGen += 1
         let gen = clipGen
         var crop: CGRect?
@@ -1550,7 +1554,8 @@ final class PetController: NSObject, ObservableObject {
             crop = CGRect(x: arr[0], y: arr[1], width: arr[2], height: arr[3])
         }
         var alphaURL: URL?
-        if let arel = def.alphaFiles?[name] {
+        let arel = high ? def.alphaFiles?[name] : (def.lowAlphaFiles?[name] ?? def.alphaFiles?[name])
+        if let arel = arel {
             alphaURL = mediaURL(arel)
         }
         petView.playVideo(url: url, alphaURL: alphaURL, loop: loop, crop: crop) { [weak self] in
@@ -1649,11 +1654,17 @@ final class PetController: NSObject, ObservableObject {
 
     func setScale(_ value: Double) {
         let v = min(1.8, max(0.6, value))
+        let oldHigh = useHighResTier
         guard abs(v - config.scale) > 0.001 else { return }
         config.scale = v
         saveConfig()
         resizePetPreservingBottomRight()
         publishState(force: true)
+        let newHigh = useHighResTier
+        if oldHigh != newHigh, !autoHidden, config.petVisible, let st = lastState,
+           let def = manifest.skins[effectiveSkinId] {
+            petView.playMoodClip(st.mood, def: def, force: true)
+        }
     }
 
     func setBubbleOpacity(_ value: Double) {

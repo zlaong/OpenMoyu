@@ -95,7 +95,7 @@ def crop_filter(webm_path, crop):
     return f'crop={cw}:{ch}:{cx}:{cy}'
 
 
-def convert_color(webm_path, mov_path, crop=None, fps=None, jobs_skip=True):
+def convert_color(webm_path, mov_path, crop=None, fps=None, jobs_skip=True, scale_factor=1.0):
     """不透明 HEVC 颜色层（yuv420p，BT.709），配合同目录的灰度 alpha 层使用。"""
     if jobs_skip and os.path.exists(mov_path) and os.path.getsize(mov_path) > 1000:
         return False
@@ -107,6 +107,8 @@ def convert_color(webm_path, mov_path, crop=None, fps=None, jobs_skip=True):
         parts.append(cf)
     if fps:
         parts.append(f'fps={fps}')
+    if scale_factor and abs(scale_factor - 1.0) > 1e-6:
+        parts.append(f'scale=trunc(iw*{scale_factor}/2)*2:trunc(ih*{scale_factor}/2)*2:flags=lanczos')
     parts += ['format=bgra', 'scale=out_color_matrix=bt709:out_range=tv', 'format=yuv420p',
               'setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709']
     cmd = [
@@ -125,7 +127,7 @@ def convert_color(webm_path, mov_path, crop=None, fps=None, jobs_skip=True):
     return True
 
 
-def convert_mask(webm_path, mov_path, crop=None, fps=None, jobs_skip=True):
+def convert_mask(webm_path, mov_path, crop=None, fps=None, jobs_skip=True, scale_factor=1.0):
     """灰度 alpha 层：把 alpha 通道作为 yuv420p 的 Y 平面（TV range）编码，硬解成本远低于 HEVC-alpha。"""
     if jobs_skip and os.path.exists(mov_path) and os.path.getsize(mov_path) > 1000:
         return False
@@ -137,7 +139,10 @@ def convert_mask(webm_path, mov_path, crop=None, fps=None, jobs_skip=True):
         parts.append(cf)
     if fps:
         parts.append(f'fps={fps}')
-    parts += ['alphaextract', 'format=gray', 'scale=in_range=full:out_range=tv', 'format=yuv420p']
+    parts += ['alphaextract', 'format=gray']
+    if scale_factor and abs(scale_factor - 1.0) > 1e-6:
+        parts.append(f'scale=trunc(iw*{scale_factor}/2)*2:trunc(ih*{scale_factor}/2)*2:flags=lanczos')
+    parts += ['scale=in_range=full:out_range=tv', 'format=yuv420p']
     cmd = [
         'ffmpeg', '-y', '-loglevel', 'error',
         '-c:v', 'libvpx-vp9', '-i', webm_path,
@@ -174,46 +179,71 @@ def main():
     fish_manifest_path = os.path.join(ANIMS_DIR, 'manifest.js')
     if os.path.exists(fish_manifest_path):
         fish = load_js_manifest(fish_manifest_path, 'window.FISH_MANIFEST =')
+        pools = fish.get('pools', {})
+        names = pools.get('names') or {}
+        work = pools.get('work', [])
+        sleep = pools.get('sleep', [])
+        categories = pools.get('categories', [])
+        clip_pools = pools.get('clipPools') or {}
+        clicks = list(pools.get('clicks', []))
+        # Swift 端只打包实际用到的动作（核心池 + 点击 + 旧拖拽/睡觉起止），避免把废弃的 100 多条旧动作带进包里
+        used = set(clicks)
+        for arr in clip_pools.values():
+            used.update(arr)
+        for k in ('idle', 'drag', 'clickHappy', 'workingEdit', 'workingSearch'):
+            if names.get(k): used.add(names[k])
+        for n in list(work) + list(sleep):
+            if n: used.add(n)
+        used.update(pools.get('cueMap', {}).values())
         fish_files = {}
         alpha_files = {}
+        low_files = {}
+        low_alpha_files = {}
         for name, rel in fish.get('assets', {}).items():
+            if name not in used:
+                continue
             src = os.path.join(ANIMS_DIR, rel)
             base = os.path.splitext(os.path.basename(rel))[0]
             crop = crops.get(name)
             fps = 24 if crop else None
             if crop and os.path.exists(src):
-                # 新版高清素材：预裁透明画布，拆成不透明颜色层 + 灰度 alpha 层（避开 HEVC-alpha 慢路径与 BGRA 转换）
+                # HD 档：预裁透明画布，拆成不透明颜色层 + 灰度 alpha 层
                 dst_rel = f'deepseek/{base}.mov'
                 dst = os.path.join(MEDIA_DIR, dst_rel)
                 alpha_dst_rel = f'deepseek/{base}_a.mov'
                 alpha_dst = os.path.join(MEDIA_DIR, alpha_dst_rel)
-                tasks.append(('color', src, dst, dst_rel, 40, None, 0, crop, fps))
-                tasks.append(('mask', src, alpha_dst, alpha_dst_rel, 40, None, 0, crop, fps))
+                # 低清档：0.65 倍（约 832×468 等效），宠物缩放 <=125% 时自动使用
+                low_dst_rel = f'deepseek/low/{base}.mov'
+                low_dst = os.path.join(MEDIA_DIR, low_dst_rel)
+                low_alpha_rel = f'deepseek/low/{base}_a.mov'
+                low_alpha_dst = os.path.join(MEDIA_DIR, low_alpha_rel)
+                tasks.append(('color', src, dst, dst_rel, 40, None, 0, crop, fps, 1.0))
+                tasks.append(('mask', src, alpha_dst, alpha_dst_rel, 40, None, 0, crop, fps, 1.0))
+                tasks.append(('color', src, low_dst, low_dst_rel, 40, None, 0, crop, fps, 0.65))
+                tasks.append(('mask', src, low_alpha_dst, low_alpha_rel, 40, None, 0, crop, fps, 0.65))
                 fish_files[name] = dst_rel
                 alpha_files[name] = alpha_dst_rel
+                low_files[name] = low_dst_rel
+                low_alpha_files[name] = low_alpha_rel
             else:
                 dst_rel = f'deepseek/{base}.mov'
                 dst = os.path.join(MEDIA_DIR, dst_rel)
                 if os.path.exists(src):
-                    tasks.append(('alpha', src, dst, dst_rel, 40, '0.5', 0, None, None))
+                    tasks.append(('alpha', src, dst, dst_rel, 40, '0.5', 0, None, None, None))
                 fish_files[name] = dst_rel
-        pools = fish.get('pools', {})
-        work = pools.get('work', [])
-        sleep = pools.get('sleep', [])
-        categories = pools.get('categories', [])
         random_names = []
         for c in categories:
             random_names.extend(c.get('actions', []))
-        random_names.extend(pools.get('clicks', []))
+        random_names.extend(clicks)
         for m in pools.get('moves', []):
             random_names.append(m if isinstance(m, str) else m.get('name'))
-        names = pools.get('names') or {}
-        clip_pools = pools.get('clipPools') or {}
         skins['deepseek'] = {
             'label': '蓝毛小女仆',
             'modelLabel': 'DeepSeek',
             'files': fish_files,
             'alphaFiles': alpha_files,
+            'lowFiles': low_files,
+            'lowAlphaFiles': low_alpha_files,
             'crops': crops,
             'clipPools': clip_pools,
             'durations': {},
@@ -232,7 +262,7 @@ def main():
                 'success': work[4] if len(work) > 4 else None,
                 'error': work[5] if len(work) > 5 else None,
             },
-            'clicks': pools.get('clicks', []),
+            'clicks': clicks,
             'random': [n for n in dict.fromkeys(random_names) if n],
         }
     else:
@@ -250,7 +280,7 @@ def main():
                 dst_rel = f'{skin_id}/{key}.mov'
                 dst = os.path.join(MEDIA_DIR, dst_rel)
                 if os.path.exists(src):
-                    tasks.append(('about', src, dst, dst_rel, None, '0.75', 0, None, None))
+                    tasks.append(('about', src, dst, dst_rel, None, '0.75', 0, None, None, None))
                 files[key] = dst_rel
             skins[skin_id] = {
                 'label': conf.get('label', skin_id),
@@ -274,11 +304,11 @@ def main():
             }
 
     def run_task(task):
-        kind, src, dst, dst_rel, q, alpha_quality, max_width, crop, fps = task
+        kind, src, dst, dst_rel, q, alpha_quality, max_width, crop, fps, scale_factor = task
         if kind == 'color':
-            done = convert_color(src, dst, crop=crop, fps=fps, jobs_skip=not force)
+            done = convert_color(src, dst, crop=crop, fps=fps, jobs_skip=not force, scale_factor=scale_factor or 1.0)
         elif kind == 'mask':
-            done = convert_mask(src, dst, crop=crop, fps=fps, jobs_skip=not force)
+            done = convert_mask(src, dst, crop=crop, fps=fps, jobs_skip=not force, scale_factor=scale_factor or 1.0)
         else:
             done = convert(src, dst, jobs_skip=not force, q=q, alpha_quality=alpha_quality,
                            max_width=max_width, crop=crop, fps=fps)
@@ -310,6 +340,26 @@ def main():
             except Exception:
                 pass
         ds['durations'] = durations
+        # 清理 Swift deepseek 目录中不再被引用的旧 mov，避免把废弃动作打进安装包
+        allowed = set()
+        for mp in (ds.get('files', {}), ds.get('alphaFiles', {}), ds.get('lowFiles', {}), ds.get('lowAlphaFiles', {})):
+            allowed.update(mp.values())
+        deep_dir = os.path.join(MEDIA_DIR, 'deepseek')
+        removed = 0
+        if os.path.isdir(deep_dir):
+            for root, dirs, files in os.walk(deep_dir):
+                for f in files:
+                    if not f.endswith('.mov'):
+                        continue
+                    rel = os.path.relpath(os.path.join(root, f), MEDIA_DIR)
+                    if rel not in allowed:
+                        try:
+                            os.remove(os.path.join(root, f))
+                            removed += 1
+                        except OSError:
+                            pass
+        if removed:
+            print('pruned', removed, 'stale deepseek movs', flush=True)
 
     manifest = {'skins': skins}
     with open(os.path.join(OUT_DIR, 'skins.json'), 'w', encoding='utf-8') as f:
