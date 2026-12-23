@@ -171,11 +171,6 @@ def main():
     crops = {}
     if os.path.exists(crops_path):
         crops = json.load(open(crops_path, encoding='utf-8'))
-    # 慢动作片段在 Swift 端降到 15fps（只减采样率，不降分辨率）
-    slow_fps_names = {
-        '待机呼吸休闲', '工作状态-思考冒泡', '工作状态-清点归档',
-        '工作状态-原地踱步张望', '工作状态-垂头叹气冒汗', '睡觉-循环', '干活-写东西',
-    }
     fish_manifest_path = os.path.join(ANIMS_DIR, 'manifest.js')
     if os.path.exists(fish_manifest_path):
         fish = load_js_manifest(fish_manifest_path, 'window.FISH_MANIFEST =')
@@ -185,7 +180,7 @@ def main():
             src = os.path.join(ANIMS_DIR, rel)
             base = os.path.splitext(os.path.basename(rel))[0]
             crop = crops.get(name)
-            fps = 15 if name in slow_fps_names else None
+            fps = 24 if crop else None
             if crop and os.path.exists(src):
                 # 新版高清素材：预裁透明画布，拆成不透明颜色层 + 灰度 alpha 层（避开 HEVC-alpha 慢路径与 BGRA 转换）
                 dst_rel = f'deepseek/{base}.mov'
@@ -213,12 +208,15 @@ def main():
         for m in pools.get('moves', []):
             random_names.append(m if isinstance(m, str) else m.get('name'))
         names = pools.get('names') or {}
+        clip_pools = pools.get('clipPools') or {}
         skins['deepseek'] = {
             'label': '蓝毛小女仆',
             'modelLabel': 'DeepSeek',
             'files': fish_files,
             'alphaFiles': alpha_files,
             'crops': crops,
+            'clipPools': clip_pools,
+            'durations': {},
             'clips': {
                 'workingEdit': names.get('workingEdit'),
                 'workingSearch': names.get('workingSearch'),
@@ -289,6 +287,29 @@ def main():
 
     with ThreadPoolExecutor(max_workers=jobs) as ex:
         list(ex.map(run_task, tasks))
+
+    # 记录 DeepSeek 动作池中各动作的实际时长，供 Swift 端按循环周期轮换动作
+    if 'deepseek' in skins:
+        ds = skins['deepseek']
+        files_map = ds.get('files', {})
+        pool_names = []
+        for arr in (ds.get('clipPools') or {}).values():
+            pool_names.extend(arr)
+        for n in (ds.get('clicks') or []):
+            if n not in pool_names: pool_names.append(n)
+        durations = {}
+        for name in dict.fromkeys(pool_names):
+            rel = files_map.get(name)
+            if not rel: continue
+            mp = os.path.join(MEDIA_DIR, rel)
+            if not os.path.exists(mp): continue
+            r = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', mp],
+                               capture_output=True, text=True)
+            try:
+                durations[name] = round(float(r.stdout.strip()), 3)
+            except Exception:
+                pass
+        ds['durations'] = durations
 
     manifest = {'skins': skins}
     with open(os.path.join(OUT_DIR, 'skins.json'), 'w', encoding='utf-8') as f:

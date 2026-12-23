@@ -750,6 +750,8 @@ final class PetView: NSView {
     var pendingWorkingSince: Double = 0
     var workingClipStartedAt: Double = 0
     private var lastBubbleKey: String = ""
+    private var rotationTimer: Timer?
+    private var lastPoolAction: [String: String] = [:]
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1152,36 +1154,93 @@ final class PetView: NSView {
         layer.add(anim, forKey: "petLeave")
     }
 
+    func stopRotationTimer() {
+        rotationTimer?.invalidate()
+        rotationTimer = nil
+    }
+
+    private func pickPoolAction(_ key: String, def: SkinDef) -> String? {
+        guard let raw = def.clipPools?[key] else { return nil }
+        let pool = raw.filter { def.files[$0] != nil }
+        guard !pool.isEmpty else { return nil }
+        var candidates = pool
+        if pool.count > 1, let last = lastPoolAction[key], let idx = candidates.firstIndex(of: last) {
+            candidates.remove(at: idx)
+        }
+        let chosen = candidates.randomElement() ?? pool[0]
+        lastPoolAction[key] = chosen
+        return chosen
+    }
+
+    private func startPoolLoop(key: String, mood: Mood, def: SkinDef, fallback: String?) {
+        stopRotationTimer()
+        let name = pickPoolAction(key, def: def) ?? fallback ?? def.clips.idle
+        playClip(name, loop: true, onEnded: nil)
+        schedulePoolRotation(key: key, mood: mood, def: def, name: name)
+    }
+
+    private func schedulePoolRotation(key: String, mood: Mood, def: SkinDef, name: String) {
+        let count = (def.clipPools?[key] ?? []).filter { def.files[$0] != nil }.count
+        guard count > 1 else { return }
+        let dur = def.durations?[name] ?? 10.0
+        let t = Timer(timeInterval: max(0.8, dur - 0.08), repeats: false) { [weak self, def] _ in
+            guard let self = self, !self.dragging, self.currentMood == mood else { return }
+            self.rotationTimer = nil
+            self.rotatePoolOnce(key: key, mood: mood, def: def)
+        }
+        RunLoop.main.add(t, forMode: .common)
+        rotationTimer = t
+    }
+
+    private func rotatePoolOnce(key: String, mood: Mood, def: SkinDef) {
+        guard let next = pickPoolAction(key, def: def) else { return }
+        playClip(next, loop: true, onEnded: nil)
+        schedulePoolRotation(key: key, mood: mood, def: def, name: next)
+    }
+
     func playMoodClip(_ mood: Mood, def: SkinDef, force: Bool = false) {
         if dragging && !force { return }
         switch mood {
         case .idle:
             sleepStarted = false
-            playClip(def.clips.idle, loop: true, onEnded: nil)
+            startPoolLoop(key: "idle", mood: .idle, def: def, fallback: def.clips.idle)
         case .success:
-            playClip(def.clips.success ?? def.clips.idle, loop: false) { [weak self] in
+            stopRotationTimer()
+            let name = pickPoolAction("success", def: def) ?? def.clips.success ?? def.clips.idle
+            playClip(name, loop: false) { [weak self] in
                 guard let self = self else { return }
-                if self.currentMood == .success && !self.dragging { self.playClip(def.clips.idle, loop: true, onEnded: nil) }
+                if self.currentMood == .success && !self.dragging { self.playMoodClip(.idle, def: def, force: true) }
             }
         case .error:
-            playClip(def.clips.error ?? def.clips.idle, loop: false) { [weak self] in
+            stopRotationTimer()
+            let name = pickPoolAction("error", def: def) ?? def.clips.error ?? def.clips.idle
+            playClip(name, loop: false) { [weak self] in
                 guard let self = self else { return }
-                if self.currentMood == .error && !self.dragging { self.playClip(def.clips.idle, loop: true, onEnded: nil) }
+                if self.currentMood == .error && !self.dragging { self.playMoodClip(.idle, def: def, force: true) }
             }
         default:
-            let name: String?
-            if mood == .working {
+            switch mood {
+            case .working:
                 workingClipStartedAt = nowSec()
-                name = def.clips.workingClip(for: workingVariant) ?? def.clips.idle
-            } else {
-                name = def.clips.clip(for: mood) ?? def.clips.idle
+                let key = workingVariant == "write" ? "workingEdit" : (workingVariant == "search" ? "workingSearch" : "working")
+                startPoolLoop(key: key, mood: .working, def: def, fallback: def.clips.workingClip(for: workingVariant) ?? def.clips.idle)
+            case .thinking:
+                startPoolLoop(key: "thinking", mood: .thinking, def: def, fallback: def.clips.thinking ?? def.clips.idle)
+            case .result:
+                startPoolLoop(key: "result", mood: .result, def: def, fallback: def.clips.result ?? def.clips.idle)
+            case .waiting:
+                startPoolLoop(key: "waiting", mood: .waiting, def: def, fallback: def.clips.waiting ?? def.clips.idle)
+            default:
+                stopRotationTimer()
+                let name = def.clips.clip(for: mood) ?? def.clips.idle
+                let loop = (mood == .offline || mood == .connecting)
+                playClip(name, loop: loop, onEnded: nil)
             }
-            let loop = (mood == .working || mood == .thinking || mood == .result || mood == .waiting || mood == .offline || mood == .connecting)
-            playClip(name, loop: loop, onEnded: nil)
         }
     }
 
     func playClip(_ name: String?, loop: Bool, onEnded: (() -> Void)?) {
+        stopRotationTimer()
         if let cb = onPlayClip {
             cb(name, loop, onEnded)
         }
@@ -1193,6 +1252,7 @@ final class PetView: NSView {
     }
 
     func pauseVideo() {
+        stopRotationTimer()
         videoPlayer.pause()
     }
 

@@ -1468,7 +1468,7 @@ final class PetController: NSObject, ObservableObject {
         guard let name = pool.randomElement() else { return }
         playClip(name, loop: false) { [weak self] in
             guard let self = self, let cur = self.lastState, cur.mood == .idle, !self.sleepStarted, !self.petView.dragging, let curDef = self.manifest.skins[self.effectiveSkinId] else { return }
-            self.playClip(curDef.clips.idle, loop: true, onEnded: nil)
+            self.petView.playMoodClip(.idle, def: curDef, force: true)
         }
     }
 
@@ -1504,7 +1504,7 @@ final class PetController: NSObject, ObservableObject {
             playClip(name, loop: false) { [weak self] in
                 guard let self = self, let cur = self.lastState else { return }
                 if cur.mood == .idle {
-                    self.playClip(def.clips.idle, loop: true, onEnded: nil)
+                    self.petView.playMoodClip(.idle, def: def, force: true)
                     self.scheduleIdleLife(state: cur)
                 } else {
                     self.petView.playMoodClip(cur.mood, def: def, force: true)
@@ -1530,7 +1530,7 @@ final class PetController: NSObject, ObservableObject {
         if let cur = lastState, let def = manifest.skins[effectiveSkinId] {
             if cur.mood == .idle {
                 sleepStarted = false
-                playClip(def.clips.idle, loop: true, onEnded: nil)
+                petView.playMoodClip(.idle, def: def, force: true)
                 scheduleIdleLife(state: cur)
             } else {
                 petView.playMoodClip(cur.mood, def: def, force: true)
@@ -1540,6 +1540,7 @@ final class PetController: NSObject, ObservableObject {
 
     // MARK: - 视频播放
     func playClip(_ name: String?, loop: Bool, onEnded: (() -> Void)?) {
+        petView.stopRotationTimer()
         guard let name = name, let def = manifest.skins[effectiveSkinId],
               let rel = def.files[name], let url = mediaURL(rel) else { return }
         clipGen += 1

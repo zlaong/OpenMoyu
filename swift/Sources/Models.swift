@@ -100,6 +100,8 @@ struct SkinDef: Codable {
     let clicks: [String]
     let random: [String]
     let crops: [String: [Double]]?
+    let clipPools: [String: [String]]?
+    let durations: [String: Double]?
 }
 
 struct SkinManifest: Codable {
