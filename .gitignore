@@ -9,3 +9,6 @@ prototype/
 
 # macOS 系统文件
 .DS_Store
+
+# 原始高清素材（不进 Git）
+assets/dsh/
