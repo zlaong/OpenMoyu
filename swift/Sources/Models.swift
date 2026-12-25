@@ -3,8 +3,11 @@ import Combine
 
 func nowSec() -> Double { Date().timeIntervalSinceReferenceDate }
 
-/// 桌宠说话默认走百炼的 DeepSeek Flash（与 OpenCode 里起标题用的小模型一致），密钥单独填在 OpenMoyu 里
-let defaultSayBaseUrl = "https://llm-t7leir97nr80o2nc.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+/// 桌宠说话默认走百炼的 DeepSeek Flash（与 OpenCode 里起标题用的小模型一致），密钥单独填在 OpenMoyu 里。
+/// 普通 sk-ws- 工作空间 Key 直接配 DashScope 官方兼容域名即可（工作空间专属域名认的鉴权方式不同，直连会 401）。
+let defaultSayBaseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+/// 旧版本默认填过的专属域名：启动时自动迁回官方域名，避免用户还得手动改
+let legacySayBaseUrl = "https://llm-t7leir97nr80o2nc.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
 let defaultSayModel = "deepseek-v4.1-flash-1214"
 
 struct PetPos: Codable {
@@ -67,7 +70,7 @@ struct PetConfig: Codable {
         idleSleepMinutes = try c.decodeIfPresent(Int.self, forKey: .idleSleepMinutes) ?? 5
         sayEnabled = try c.decodeIfPresent(Bool.self, forKey: .sayEnabled) ?? false
         let savedSayUrl = (try c.decodeIfPresent(String.self, forKey: .sayBaseUrl) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        sayBaseUrl = savedSayUrl.isEmpty ? defaultSayBaseUrl : savedSayUrl
+        sayBaseUrl = (savedSayUrl.isEmpty || savedSayUrl == legacySayBaseUrl) ? defaultSayBaseUrl : savedSayUrl
         let savedSayModel = (try c.decodeIfPresent(String.self, forKey: .sayModel) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         sayModel = savedSayModel.isEmpty ? defaultSayModel : savedSayModel
         sayApiKey = try c.decodeIfPresent(String.self, forKey: .sayApiKey) ?? ""

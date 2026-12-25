@@ -327,8 +327,8 @@ enum PetTalkClient {
         return URL(string: u + "/chat/completions")
     }
 
-    private static func payload(model: String, system: String, user: String, maxTokens: Int) -> Data? {
-        let body: [String: Any] = [
+    private static func payload(url: URL, model: String, system: String, user: String, maxTokens: Int) -> Data? {
+        var body: [String: Any] = [
             "model": model,
             "messages": [
                 ["role": "system", "content": system],
@@ -338,6 +338,11 @@ enum PetTalkClient {
             "max_tokens": maxTokens,
             "stream": false,
         ]
+        // 百炼的 DeepSeek Flash 默认会先想一大段再回答，一句台词会被思考耗光 token 导致正文为空；
+        // 百炼系域名统一关掉思考，其他 OpenAI 兼容服务不传这个字段以免不认。
+        if let host = url.host?.lowercased(), host.hasSuffix("aliyuncs.com") {
+            body["enable_thinking"] = false
+        }
         return try? JSONSerialization.data(withJSONObject: body)
     }
 
@@ -369,7 +374,7 @@ enum PetTalkClient {
 
     /// 要一句台词；任何失败/超时都返回 nil（当没这句，不报错不打扰）
     static func requestLine(baseUrl: String, model: String, apiKey: String, system: String, user: String) async -> String? {
-        guard let url = endpoint(baseUrl), let body = payload(model: model, system: system, user: user, maxTokens: 120) else { return nil }
+        guard let url = endpoint(baseUrl), let body = payload(url: url, model: model, system: system, user: user, maxTokens: 160) else { return nil }
         let req = makeRequest(url: url, apiKey: apiKey, body: body, timeout: 9)
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               let http = resp as? HTTPURLResponse, http.statusCode == 200
@@ -389,7 +394,7 @@ enum PetTalkClient {
         }
         if modelText.isEmpty { return "请先填写模型名" }
         if keyText.isEmpty { return "请先填写密钥" }
-        guard let body = payload(model: modelText, system: "你是一个测试助手。", user: "请只回复两个字：你好", maxTokens: 16) else {
+        guard let body = payload(url: url, model: modelText, system: "你是一个测试助手。", user: "请只回复两个字：你好", maxTokens: 32) else {
             return "请求构造失败"
         }
         do {
