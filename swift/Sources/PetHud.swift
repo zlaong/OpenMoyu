@@ -81,7 +81,7 @@ struct MoodVisual {
 
     static func of(_ mood: Mood) -> MoodVisual {
         switch mood {
-        case .working: return MoodVisual(label: "干活中", icon: "terminal", color: hudColor(0x4aa8e0), isAlert: false)
+        case .working: return MoodVisual(label: "干活中", icon: "wrench", color: hudColor(0x4aa8e0), isAlert: false)
         case .thinking: return MoodVisual(label: "思考中", icon: "bulb", color: hudColor(0x8d7ae6), isAlert: false)
         case .result: return MoodVisual(label: "整理中", icon: "doc", color: hudColor(0x3fb59a), isAlert: false)
         case .waiting: return MoodVisual(label: "等你确认", icon: "bang", color: hudColor(0xd6982b), isAlert: true)
@@ -109,7 +109,21 @@ struct EmotionVisual {
     }
 }
 
-// MARK: - 脚底状态牌（暖色纸签：24px 高 + 2px 硬阴影）
+// MARK: - 脚底状态牌（暖色纸签：24px 高 + 2px 硬阴影；干活中时展示多个子任务）
+
+/// 脚底状态牌里的一项：干活中时的子任务（图标 + 中文动作 + 同组数量），或折叠的 +N
+struct PlateItem: Equatable {
+    var icon: String = ""
+    var label: String = ""
+    var stack: Int = 0
+    var more: Int = 0
+
+    /// 显示文字：跑命令 / 跑命令×2 / +2
+    var text: String {
+        if more > 0 { return "+\(more)" }
+        return stack > 1 ? "\(label)×\(stack)" : label
+    }
+}
 
 final class FootStatusPlateView: NSView {
     static let plateH: CGFloat = 24
@@ -120,14 +134,23 @@ final class FootStatusPlateView: NSView {
     private static let padRight: CGFloat = 11
     private static let iconSize: CGFloat = 12
     private static let iconGap: CGFloat = 6
+    private static let chipIconGap: CGFloat = 5
+    private static let chipGap: CGFloat = 10
     private static let radius: CGFloat = 9
+    private static let maxWidth: CGFloat = 262
 
     private(set) var currentMood: Mood = .connecting
+    private(set) var items: [PlateItem] = []
     private var uiScale: CGFloat = 1
     private var iconBacking: CGFloat = 2
     private var lastKey: String = ""
     private let iconLayer = CALayer()
+    private var chipLayers: [CALayer] = []
     private var iconCache: [String: CGImage] = [:]
+    private var chipCache: [String: (CGImage, CGSize)] = [:]
+
+    /// 干活中且有子任务 → 显示多枚子任务；其余情况只显示单个状态词
+    private var showsItems: Bool { currentMood == .working && !items.isEmpty }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -145,26 +168,49 @@ final class FootStatusPlateView: NSView {
 
     override func layout() {
         super.layout()
-        layoutIconLayer()
+        if !showsItems { layoutIconLayer() }
     }
 
     private func labelFont(_ s: CGFloat) -> NSFont {
         NSFont.systemFont(ofSize: 12 * s, weight: .bold)
     }
 
+    private func chipFont(_ s: CGFloat) -> NSFont {
+        NSFont.systemFont(ofSize: 12 * s, weight: .bold)
+    }
+
+    private func moreFont(_ s: CGFloat) -> NSFont {
+        NSFont.systemFont(ofSize: 11.5 * s, weight: .semibold)
+    }
+
     private func textWidth(_ text: String, _ font: NSFont) -> CGFloat {
         ceil((text as NSString).size(withAttributes: [.font: font]).width)
     }
 
-    func measuredWidth(scale s: CGFloat) -> CGFloat {
-        let vis = MoodVisual.of(currentMood)
-        let chrome = (Self.borderW * 2 + Self.padLeft + Self.padRight + Self.iconSize + Self.iconGap) * s
-        return ceil(textWidth(vis.label, labelFont(s)) + chrome)
+    private func chipWidth(_ item: PlateItem, scale s: CGFloat) -> CGFloat {
+        if item.more > 0 { return textWidth(item.text, moreFont(s)) }
+        return (Self.iconSize + Self.chipIconGap) * s + textWidth(item.text, chipFont(s))
     }
 
-    /// 更新状态与视觉；frame 由 PetView 的 layoutPlate 统一摆放
-    func apply(mood: Mood, scale s: CGFloat, backing: CGFloat) {
-        let key = "\(mood.rawValue)|\(s)|\(backing)"
+    func measuredWidth(scale s: CGFloat) -> CGFloat {
+        let chrome = (Self.borderW * 2 + Self.padLeft + Self.padRight) * s
+        if showsItems {
+            var content: CGFloat = 0
+            for (i, it) in items.enumerated() {
+                if i > 0 { content += Self.chipGap * s }
+                content += chipWidth(it, scale: s)
+            }
+            return min(Self.maxWidth * s, ceil(chrome + content))
+        }
+        let vis = MoodVisual.of(currentMood)
+        let singleChrome = chrome + (Self.iconSize + Self.iconGap) * s
+        return ceil(textWidth(vis.label, labelFont(s)) + singleChrome)
+    }
+
+    /// 更新状态、子任务与视觉；frame 由 PetView 的 layoutPlate 统一摆放
+    func apply(mood: Mood, scale s: CGFloat, backing: CGFloat, items newItems: [PlateItem] = []) {
+        let itemsKey = newItems.map { "\($0.icon):\($0.label):\($0.stack):\($0.more)" }.joined(separator: ",")
+        let key = "\(mood.rawValue)|\(s)|\(backing)|\(itemsKey)"
         guard key != lastKey else { return }
         let first = lastKey.isEmpty
         let prev = currentMood
@@ -172,11 +218,11 @@ final class FootStatusPlateView: NSView {
         currentMood = mood
         uiScale = s
         iconBacking = backing
+        items = newItems
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        updateIconContents()
-        layoutIconLayer()
+        updateLayers()
         CATransaction.commit()
         needsDisplay = true
         syncPulseAnimation()
@@ -201,8 +247,20 @@ final class FootStatusPlateView: NSView {
         }
     }
 
-    private func iconColor() -> NSColor {
-        MoodVisual.of(currentMood).color
+    private func updateLayers() {
+        if showsItems {
+            // 多子任务：单状态图标让位给子任务芯片层
+            iconLayer.contents = nil
+            iconLayer.isHidden = true
+            iconLayer.removeAnimation(forKey: "pulse")
+            rebuildChipLayers()
+        } else {
+            chipLayers.forEach { $0.removeFromSuperlayer() }
+            chipLayers.removeAll()
+            iconLayer.isHidden = false
+            updateIconContents()
+            layoutIconLayer()
+        }
     }
 
     private func updateIconContents() {
@@ -233,9 +291,89 @@ final class FootStatusPlateView: NSView {
         CATransaction.commit()
     }
 
+    /// 把一枚子任务（图标 + 文字，或 +N）画成小位图，按芯片层复用
+    private func chipImage(for item: PlateItem) -> (CGImage, CGSize)? {
+        let s = uiScale
+        let backing = iconBacking
+        let key = "\(item.icon)|\(item.label)|\(item.stack)|\(item.more)|\(s)|\(backing)"
+        if let cached = chipCache[key] { return cached }
+
+        let isMore = item.more > 0
+        let color = MoodVisual.of(.working).color
+        let textColor = isMore ? hudColor(0x8f7560) : hudColor(0x6b5140)
+        let font = isMore ? moreFont(s) : chipFont(s)
+        let text = item.text as NSString
+        let th = ceil(text.size(withAttributes: [.font: font]).height)
+        let lineH = ceil(font.ascender - font.descender + font.leading)
+        let imgH = max(lineH, ceil(Self.iconSize * s))
+        let textW = textWidth(item.text, font)
+        let iconW = isMore ? 0 : (Self.iconSize + Self.chipIconGap) * s
+        let w = ceil(iconW + textW)
+        let pxW = max(1, Int((w * backing).rounded(.up)))
+        let pxH = max(1, Int((imgH * backing).rounded(.up)))
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let cg = CGContext(data: nil, width: pxW, height: pxH, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        cg.scaleBy(x: backing, y: backing)
+        cg.clear(CGRect(x: 0, y: 0, width: pxW, height: pxH))
+        let ns = NSGraphicsContext(cgContext: cg, flipped: false)
+        let old = NSGraphicsContext.current
+        NSGraphicsContext.current = ns
+        if !isMore {
+            let iconRect = NSRect(x: 0, y: (imgH - Self.iconSize * s) / 2, width: Self.iconSize * s, height: Self.iconSize * s)
+            PixelIcons.draw(item.icon, in: iconRect, color: color)
+        }
+        text.draw(at: NSPoint(x: iconW, y: (imgH - th) / 2), withAttributes: [.font: font, .foregroundColor: textColor])
+        NSGraphicsContext.current = old
+        guard let img = cg.makeImage() else { return nil }
+        let res = (img, CGSize(width: w, height: imgH))
+        if chipCache.count > 80 { chipCache.removeAll() }
+        chipCache[key] = res
+        return res
+    }
+
+    private func rebuildChipLayers() {
+        chipLayers.forEach { $0.removeFromSuperlayer() }
+        chipLayers.removeAll()
+        guard showsItems, let host = layer else { return }
+        let s = uiScale
+        let centerY = (Self.shadowDY + Self.plateH / 2) * s
+        var x = (Self.borderW + Self.padLeft) * s
+        let now = CACurrentMediaTime()
+        for (i, item) in items.enumerated() {
+            guard let (img, size) = chipImage(for: item) else { continue }
+            let l = CALayer()
+            l.bounds = CGRect(origin: .zero, size: size)
+            l.position = CGPoint(x: x + size.width / 2, y: centerY)
+            l.contents = img
+            l.contentsScale = iconBacking
+            l.contentsGravity = .resize
+            l.isOpaque = false
+            host.addSublayer(l)
+            chipLayers.append(l)
+            // 旧版子任务波浪弹跳：1.2s 一周期、每枚晚 0.08s，前 30% 升起 3px、再用 30% 落回
+            let wave = CAKeyframeAnimation(keyPath: "transform.translation.y")
+            let lift = 3 * s
+            wave.values = [0, lift, 0, 0]
+            wave.keyTimes = [0, 0.3, 0.6, 1]
+            wave.duration = 1.2
+            wave.beginTime = now + Double(i) * 0.08
+            wave.repeatCount = .infinity
+            wave.timingFunctions = [
+                CAMediaTimingFunction(name: .easeInEaseOut),
+                CAMediaTimingFunction(name: .easeInEaseOut),
+                CAMediaTimingFunction(name: .linear),
+            ]
+            wave.fillMode = .both
+            wave.isRemovedOnCompletion = false
+            l.add(wave, forKey: "wave")
+            x += size.width + Self.chipGap * s
+        }
+    }
+
     private func syncPulseAnimation() {
         iconLayer.removeAnimation(forKey: "pulse")
-        guard currentMood == .waiting else { return }
+        guard currentMood == .waiting, !showsItems else { return }
         let op = CAKeyframeAnimation(keyPath: "opacity")
         op.values = [1, 0.55, 1]
         op.keyTimes = [0, 0.5, 1]
@@ -283,13 +421,15 @@ final class FootStatusPlateView: NSView {
         (vis.isAlert ? vis.color : hudColor(0x6b5140)).setStroke()
         path.stroke()
 
-        // 状态词
-        let font = labelFont(s)
-        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: hudColor(0x6b5140)]
-        let text = vis.label as NSString
-        let th = text.size(withAttributes: attrs).height
-        let tx = (Self.borderW + Self.padLeft + Self.iconSize + Self.iconGap) * s
-        text.draw(at: NSPoint(x: tx, y: plateRect.midY - th / 2), withAttributes: attrs)
+        // 单状态词（干活中且有多枚子任务时，由芯片层负责显示）
+        if !showsItems {
+            let font = labelFont(s)
+            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: hudColor(0x6b5140)]
+            let text = vis.label as NSString
+            let th = text.size(withAttributes: attrs).height
+            let tx = (Self.borderW + Self.padLeft + Self.iconSize + Self.iconGap) * s
+            text.draw(at: NSPoint(x: tx, y: plateRect.midY - th / 2), withAttributes: attrs)
+        }
         ctx.restoreGState()
     }
 

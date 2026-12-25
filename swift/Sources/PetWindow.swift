@@ -101,7 +101,7 @@ final class PetView: NSView {
         syncVideoLayout()
         speechBubble.uiScale = scale
         let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        plateView.apply(mood: currentMood, scale: scale, backing: backing)
+        plateView.apply(mood: currentMood, scale: scale, backing: backing, items: plateView.items)
         layoutPlate()
         layoutSpeechBubble()
     }
@@ -184,7 +184,7 @@ final class PetView: NSView {
         // 脚底状态牌：只显示状态词 + 小图标
         let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         let prevMood = plateView.currentMood
-        plateView.apply(mood: st.mood, scale: scale, backing: backing)
+        plateView.apply(mood: st.mood, scale: scale, backing: backing, items: plateItems(st))
         layoutPlate()
         if prevMood != st.mood, st.mood == .success {
             plateView.playSuccessSparks()
@@ -283,6 +283,65 @@ final class PetView: NSView {
             self.speechBubble.visible = false
             self.speechBubble.needsDisplay = true
         })
+    }
+
+    // MARK: - 脚底子任务（照搬旧版头顶第一行逻辑：同类合并 ×N、最多 3 类、超出折叠 +N；不显示会话与时长）
+
+    /// 把工具原始名归到动作类别（图标 + 文字）
+    private func toolCategory(_ toolKey: String?) -> (key: String, icon: String, label: String) {
+        switch (toolKey ?? "").lowercased() {
+        case "shell", "bash", "terminal", "command", "pty", "shell_command":
+            return ("terminal", "terminal", "跑命令")
+        case "execute":
+            return ("code", "terminal", "跑代码")
+        case "edit", "write", "apply_patch", "patch", "multiedit", "replace", "edit_file", "write_file":
+            return ("pencil", "pencil", "改文件")
+        case "grep", "glob", "list", "ls", "find":
+            return ("search", "search", "搜代码")
+        case "webfetch", "websearch", "web_search", "fetch", "search":
+            return ("web", "globe", "查资料")
+        case "browser", "browse":
+            return ("browser", "globe", "开浏览器")
+        case "read", "read_file", "view", "cat", "open":
+            return ("doc", "doc", "读文件")
+        case "task", "subagent":
+            return ("task", "flag", "派任务")
+        case "skill":
+            return ("skill", "star", "用技能")
+        case "todowrite", "todo", "todo_write", "plan":
+            return ("todo", "doc", "记待办")
+        case "question", "ask", "ask_user":
+            return ("bang", "bang", "问问题")
+        default:
+            let raw = (toolKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if raw.isEmpty || raw.lowercased() == "tool" {
+                return ("gear", "gear", "干活")
+            }
+            return ("external", "gear", "外部工具")
+        }
+    }
+
+    /// 干活中时脚底状态牌里的子任务列表（没有子任务时返回空 → 状态牌退回「扳手 + 干活中」）
+    private func plateItems(_ st: RuntimeState) -> [PlateItem] {
+        guard st.mood == .working else { return [] }
+        var counts: [String: Int] = [:]
+        var cats: [String: (key: String, icon: String, label: String)] = [:]
+        for task in st.tasks {
+            let cat = toolCategory(task.toolKey)
+            cats[cat.key] = cat
+            counts[cat.key, default: 0] += 1
+        }
+        let priority = ["terminal", "code", "pencil", "task", "browser", "web", "search", "doc", "skill", "todo", "bang", "external", "gear"]
+        let order = priority.filter { counts[$0] != nil }
+        if order.isEmpty { return [] }
+        var arr = order.prefix(3).map { key -> PlateItem in
+            let cat = cats[key] ?? toolCategory(key)
+            return PlateItem(icon: cat.icon, label: cat.label, stack: counts[key] ?? 1, more: 0)
+        }
+        if order.count > 3 {
+            arr.append(PlateItem(icon: "", label: "", stack: 0, more: order.count - 3))
+        }
+        return arr
     }
 
     /// 干活中的三档动作：写/改文件 → write，搜索/查资料/开浏览器 → search，其余 → default
