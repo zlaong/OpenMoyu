@@ -49,7 +49,7 @@ final class PetController: NSObject, ObservableObject {
     var menuBarTimer: Timer?
     var menuBarMood: Mood?
     var petWindow: PetPanel?
-    let petView = PetView(frame: NSRect(x: 0, y: 0, width: 416, height: 340))
+    let petView = PetView(frame: NSRect(x: 0, y: 0, width: 416, height: 372))
     var settingsWindow: NSWindow?
     var globalMouseMonitor: Any?
     var localMouseMonitor: Any?
@@ -146,6 +146,13 @@ final class PetController: NSObject, ObservableObject {
     var pendingSkin: String?
     var pendingSkinSince: Double = 0
 
+    // 桌宠说话：导演 + 当前台词 + 任务近况素材（不提原文，只留标题、工具名、文件名、待办、失败次数）
+    let talker = PetTalker()
+    var speechLine: SpeechLine?
+    struct PlanRecord { var items: [PlanStep]; var at: Double }
+    var sessionPlans: [String: PlanRecord] = [:]
+    var sessionFailures: [String: [Double]] = [:]
+
     var tickTimer: Timer?
     var sseTask: Task<Void, Never>?
     var lastPublishKey: String = ""
@@ -183,6 +190,22 @@ final class PetController: NSObject, ObservableObject {
         petView.onDragEnded = { [weak self] in self?.handleDragEnd() }
         petView.onOpenOpenCode = { [weak self] in self?.openOpenCode() }
         petView.onPlayClip = { [weak self] name, loop, onEnded in self?.playClip(name, loop: loop, onEnded: onEnded) }
+        talker.configProvider = { [weak self] in
+            guard let self else { return TalkConfig(enabled: false, baseUrl: "", model: "", apiKey: "", cadence: "normal") }
+            return TalkConfig(
+                enabled: self.config.sayEnabled,
+                baseUrl: self.config.sayBaseUrl,
+                model: self.config.sayModel,
+                apiKey: self.config.sayApiKey,
+                cadence: self.config.sayCadence
+            )
+        }
+        talker.snapshotProvider = { [weak self] in self?.buildSpeechSnapshot() }
+        talker.onLine = { [weak self] line in
+            guard let self else { return }
+            self.speechLine = line
+            self.publishState(force: true)
+        }
 
         tickTimer = Timer.scheduledTimer(timeInterval: T_TICK, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
         RunLoop.main.add(tickTimer!, forMode: .common)
@@ -239,6 +262,12 @@ final class PetController: NSObject, ObservableObject {
         config.scale = min(1.8, max(0.6, config.scale))
         config.bubbleOpacity = min(1.0, max(0.3, config.bubbleOpacity))
         config.idleSleepMinutes = min(120, max(0, config.idleSleepMinutes))
+        if !["quiet", "normal", "chatty"].contains(config.sayCadence) { config.sayCadence = "normal" }
+        config.sayBaseUrl = config.sayBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if config.sayBaseUrl.isEmpty { config.sayBaseUrl = defaultSayBaseUrl }
+        config.sayModel = config.sayModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if config.sayModel.isEmpty { config.sayModel = defaultSayModel }
+        config.sayApiKey = config.sayApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         saveConfig()
     }
 
@@ -784,6 +813,7 @@ final class PetController: NSObject, ObservableObject {
                 s.lastToolName = nil
                 sessionSteps.removeValue(forKey: sid)
                 pendingFailureDetail.removeValue(forKey: sid)
+                sessionFailures.removeValue(forKey: sid)
             }
             lastAnyActivity = now
             updateLastActive(sid)
@@ -813,6 +843,7 @@ final class PetController: NSObject, ObservableObject {
             toolStats.removeValue(forKey: sid)
             sessionSteps.removeValue(forKey: sid)
             pendingFailureDetail.removeValue(forKey: sid)
+            sessionFailures.removeValue(forKey: sid)
             publishState(force: true)
             return
         }
@@ -826,6 +857,7 @@ final class PetController: NSObject, ObservableObject {
             s.lastToolName = nil
             sessionSteps.removeValue(forKey: sid)
             pendingFailureDetail.removeValue(forKey: sid)
+            sessionFailures.removeValue(forKey: sid)
         }
         lastAnyActivity = now
         updateLastActive(sid)
@@ -864,6 +896,10 @@ final class PetController: NSObject, ObservableObject {
                     steps[si].detail = detail
                     sessionSteps[sid] = steps
                 }
+                if ["todowrite", "todo", "todo_write", "plan"].contains(normTool(target)),
+                   let items = parsePlanInput(d["input"]), !items.isEmpty {
+                    sessionPlans[sid] = PlanRecord(items: items, at: now)
+                }
             }
         case "session.tool.success", "session.tool.failed":
             let ok = type == "session.tool.success"
@@ -887,6 +923,9 @@ final class PetController: NSObject, ObservableObject {
             if !ok {
                 let errText = extractErrorDetail(d["error"])
                 if !errText.isEmpty { pendingFailureDetail[sid] = errText }
+                var fails = sessionFailures[sid] ?? []
+                fails.append(now)
+                sessionFailures[sid] = Array(fails.suffix(12))
             }
         default:
             break
@@ -1212,6 +1251,100 @@ final class PetController: NSObject, ObservableObject {
         return n
     }
 
+    // MARK: - 桌宠说话：任务近况
+
+    /// 从待办工具的参数里提取计划（只保留每条内容的前 26 个字和完成状态）
+    func parsePlanInput(_ input: Any?) -> [PlanStep]? {
+        guard let dict = input as? [String: Any] else { return nil }
+        let raw = (dict["todos"] as? [[String: Any]]) ?? (dict["items"] as? [[String: Any]]) ?? []
+        guard !raw.isEmpty else { return nil }
+        var out: [PlanStep] = []
+        for item in raw.prefix(8) {
+            let text = (item["content"] as? String) ?? (item["title"] as? String) ?? (item["text"] as? String) ?? ""
+            let cleaned = shortText(text, 26)
+            if cleaned.isEmpty { continue }
+            let status = (item["status"] as? String ?? "").lowercased()
+            let done = (item["completed"] as? Bool) == true || status == "completed" || status == "done" || status == "cancelled"
+            out.append(PlanStep(text: cleaned, done: done))
+        }
+        return out
+    }
+
+    /// 把工具参数里的路径 / 长命令缩成一个短对象名（只留最后一段）
+    private func prettyTarget(_ detail: String) -> String {
+        let t = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return "" }
+        let noQuery = t.components(separatedBy: CharacterSet(charactersIn: " ?#")).first ?? t
+        let base = (noQuery as NSString).lastPathComponent
+        return shortText(base.isEmpty ? t : base, 26)
+    }
+
+    /// 只吃不发：给说话导演准备一份任务近况（标题、工具、文件名、待办、耗时、失败次数）
+    func buildSpeechSnapshot() -> SpeechSnapshot? {
+        let now = nowSec()
+        let mood = currentMood
+        var snap = SpeechSnapshot()
+        snap.mood = mood
+        snap.skinId = effectiveSkinId
+        snap.sessionCount = running.count
+
+        if (mood == .success || mood == .error), let r = lastResult, now - r.at < 10 {
+            snap.title = r.sessionTitle
+            snap.elapsed = r.durationMs / 1000
+            snap.stepCount = r.steps
+            snap.errorDetail = r.detail
+            if mood == .error { snap.failures = 1 }
+            return snap
+        }
+
+        var sid: String?
+        if mood == .waiting, let w = latestWaitInfo() {
+            sid = awaitingInfo.first(where: { $0.value.sessionID == w.sessionID })?.key ?? awaitingInfo.keys.first
+        }
+        if sid == nil, let last = lastActiveSid, running.contains(last) || awaitingSessions.contains(last) { sid = last }
+        if sid == nil { sid = running.first ?? awaitingSessions.first ?? lastActiveSid }
+        guard let sid = sid else { return snap }
+        snap.sessionId = sid
+        let meta = metaFor(sid)
+        snap.title = meta.title == "未命名会话" ? lastActiveTitle : meta.title
+        if let sg = sigs[sid] {
+            snap.runStartedAt = sg.startedAt
+            snap.elapsed = max(0, now - sg.startedAt)
+            let tools = (toolStats[sid] ?? []).filter { now - $0.at <= 300 && !$0.name.isEmpty }
+            snap.stepCount = tools.count
+            let open = sg.openTools.last
+            let lastTool = open ?? tools.last.map { OpenTool(id: $0.id, name: $0.name, detail: $0.detail) }
+            if let t = lastTool, !t.name.isEmpty {
+                snap.toolLabel = toolDisplayLabel(t.name)
+                let detail = t.detail.isEmpty ? (tools.last?.detail ?? "") : t.detail
+                snap.target = prettyTarget(detail)
+            }
+            snap.failures = (sessionFailures[sid] ?? []).filter { now - $0 <= 120 }.count
+            let editTools: Set<String> = ["edit", "write", "apply_patch", "patch", "multiedit", "replace", "edit_file", "write_file"]
+            var counts: [String: Int] = [:]
+            for t in tools where now - t.at <= 180 && editTools.contains(normTool(t.name)) && !t.detail.isEmpty {
+                let key = prettyTarget(t.detail)
+                if !key.isEmpty { counts[key, default: 0] += 1 }
+            }
+            if let best = counts.max(by: { $0.value < $1.value }), best.value >= 2 {
+                snap.repeatTarget = best.key
+                snap.repeatCount = best.value
+            }
+        } else {
+            snap.runStartedAt = moodSince
+            snap.elapsed = max(0, now - moodSince)
+        }
+        if let rec = sessionPlans[sid], now - rec.at <= 1800 { snap.plan = rec.items }
+        if let w = awaitingInfo[sid] {
+            snap.waitKind = w.kind
+            snap.waitAction = w.actionLabel.isEmpty ? w.label : w.actionLabel
+            snap.waitResource = prettyTarget(w.resources.first ?? w.title)
+            snap.waitMessage = w.message
+        }
+        snap.errorDetail = pendingFailureDetail[sid] ?? ""
+        return snap
+    }
+
     func buildState(now: Double) -> RuntimeState {
         updateEffectiveSkin(now: now)
         let offline = connectErrors >= 2 && !sseConnected
@@ -1249,7 +1382,8 @@ final class PetController: NSObject, ObservableObject {
             glowIntensity: config.glowIntensity, glowRadius: config.glowRadius,
             since: moodSince, error: offline ? (offlineError ?? "连接失败") : nil, now: now,
             waitLabel: wait?.label ?? "", waitDetail: wait?.detail ?? "", sessions: Array(sessions),
-            waitingItems: waitingItems, progressSessions: progressSessions, notice: notice
+            waitingItems: waitingItems, progressSessions: progressSessions, notice: notice,
+            speech: speechLine
         )
         return base
     }
@@ -1263,6 +1397,12 @@ final class PetController: NSObject, ObservableObject {
             if kept.isEmpty { toolStats.removeValue(forKey: sid) } else { toolStats[sid] = kept }
         }
         doneDedup = doneDedup.filter { now - $0.value <= 60 }
+        for (sid, list) in sessionFailures {
+            let kept = list.filter { now - $0 <= 300 }
+            if kept.isEmpty { sessionFailures.removeValue(forKey: sid) } else { sessionFailures[sid] = kept }
+        }
+        sessionPlans = sessionPlans.filter { sid, rec in now - rec.at <= 1800 || running.contains(sid) || awaitingSessions.contains(sid) }
+        if sessionPlans.count > 60 { sessionPlans.removeAll() }
 
         if let a = atomic {
             if now - a.start < T_ATOMIC {
@@ -1332,7 +1472,8 @@ final class PetController: NSObject, ObservableObject {
             "\(s.id):\(s.status):\(s.statusLabel):" + s.steps.map { "\($0.state):\($0.name):\($0.label):\($0.detail)" }.joined(separator: ",")
         }.joined(separator: ";")
         let noticeKey = st.notice?.id ?? ""
-        let key = "\(st.mood.rawValue)|\(st.count)|\(st.title)|\(st.model)|\(st.tool ?? "")|\(modelsKey)|\(st.skinId)|\(st.skinMode)|\(st.scale)|\(st.since)|\(st.error ?? "")|\(waitKey)|\(sessionsKey)|\(noticeKey)"
+        let speechKey = st.speech.map { "\($0.id)" } ?? ""
+        let key = "\(st.mood.rawValue)|\(st.count)|\(st.title)|\(st.model)|\(st.tool ?? "")|\(modelsKey)|\(st.skinId)|\(st.skinMode)|\(st.scale)|\(st.since)|\(st.error ?? "")|\(waitKey)|\(sessionsKey)|\(noticeKey)|\(speechKey)"
         if force || key != lastPublishKey || now - lastPublishAt > 1.0 {
             lastPublishKey = key
             lastPublishAt = now
@@ -1351,6 +1492,7 @@ final class PetController: NSObject, ObservableObject {
             } else {
                 cancelIdleLife()
             }
+            talker.observe(state: st, now: now)
         }
     }
 
@@ -1696,6 +1838,38 @@ final class PetController: NSObject, ObservableObject {
         updateSettingsSnapshot()
     }
 
+    // MARK: - 桌宠说话配置
+
+    func setSayEnabled(_ enabled: Bool) {
+        guard config.sayEnabled != enabled else { return }
+        config.sayEnabled = enabled
+        saveConfig()
+        updateSettingsSnapshot()
+    }
+
+    func setSayCadence(_ cadence: String) {
+        guard ["quiet", "normal", "chatty"].contains(cadence) else { return }
+        guard config.sayCadence != cadence else { return }
+        config.sayCadence = cadence
+        saveConfig()
+        updateSettingsSnapshot()
+    }
+
+    func applySayConfig(baseUrl: String, model: String, apiKey: String) {
+        let url = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let m = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let k = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        config.sayBaseUrl = url.isEmpty ? defaultSayBaseUrl : url
+        config.sayModel = m.isEmpty ? defaultSayModel : m
+        config.sayApiKey = k
+        saveConfig()
+        updateSettingsSnapshot()
+    }
+
+    func testSay(baseUrl: String, model: String, apiKey: String) async -> String {
+        await PetTalkClient.test(baseUrl: baseUrl, model: model, apiKey: apiKey)
+    }
+
     func setIdleSleepMinutes(_ minutes: Int) {
         let v = min(120, max(0, minutes))
         guard v != config.idleSleepMinutes else { return }
@@ -1807,6 +1981,11 @@ final class PetController: NSObject, ObservableObject {
         snap.glowIntensity = config.glowIntensity
         snap.glowRadius = config.glowRadius
         snap.idleSleepMinutes = config.idleSleepMinutes
+        snap.sayEnabled = config.sayEnabled
+        snap.sayBaseUrl = config.sayBaseUrl
+        snap.sayModel = config.sayModel
+        snap.sayApiKey = config.sayApiKey
+        snap.sayCadence = config.sayCadence
         snap.petVisible = config.petVisible && !autoHidden
         snap.alwaysOnTop = config.alwaysOnTop
         snap.loginAtStartup = isLoginAtStartup()
@@ -1830,7 +2009,7 @@ final class PetController: NSObject, ObservableObject {
 
     // MARK: - 窗口 / 托盘
     func petDims() -> NSSize {
-        NSSize(width: max(1, (416.0 * config.scale).rounded()), height: max(1, (340.0 * config.scale).rounded()))
+        NSSize(width: max(1, (PetView.baseSize.width * CGFloat(config.scale)).rounded()), height: max(1, (PetView.baseSize.height * CGFloat(config.scale)).rounded()))
     }
 
     func convertConfigPosToAppKit(_ H: CGFloat) -> NSPoint? {
@@ -1854,7 +2033,7 @@ final class PetController: NSObject, ObservableObject {
     }
 
     func defaultFrame() -> NSRect {
-        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return NSRect(x: 100, y: 100, width: 416, height: 340) }
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return NSRect(x: 100, y: 100, width: PetView.baseSize.width, height: PetView.baseSize.height) }
         let vf = screen.visibleFrame
         let size = petDims()
         return NSRect(x: vf.maxX - size.width - 28, y: vf.minY + 24, width: size.width, height: size.height)

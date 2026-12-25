@@ -3,6 +3,10 @@ import Combine
 
 func nowSec() -> Double { Date().timeIntervalSinceReferenceDate }
 
+/// 桌宠说话默认走百炼的 DeepSeek Flash（与 OpenCode 里起标题用的小模型一致），密钥单独填在 OpenMoyu 里
+let defaultSayBaseUrl = "https://llm-t7leir97nr80o2nc.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+let defaultSayModel = "deepseek-v4.1-flash-1214"
+
 struct PetPos: Codable {
     var x: Double
     var y: Double
@@ -23,9 +27,16 @@ struct PetConfig: Codable {
     var glowIntensity: Double = 0.65
     var glowRadius: Double = 8.0
     var idleSleepMinutes: Int = 5
+    // 桌宠说话：独立密钥，关闭或没填密钥时完全不启用
+    var sayEnabled: Bool = false
+    var sayBaseUrl: String = defaultSayBaseUrl
+    var sayModel: String = defaultSayModel
+    var sayApiKey: String = ""
+    var sayCadence: String = "normal"
 
     enum CodingKeys: String, CodingKey {
         case connectionMode, opencodeUrl, opencodePassword, tokenHubUrl, petVisible, alwaysOnTop, pos, skinMode, skinId, scale, bubbleOpacity, glowIntensity, glowRadius, idleSleepMinutes
+        case sayEnabled, sayBaseUrl, sayModel, sayApiKey, sayCadence
     }
 
     init() {}
@@ -54,6 +65,14 @@ struct PetConfig: Codable {
         glowIntensity = try c.decodeIfPresent(Double.self, forKey: .glowIntensity) ?? 0.65
         glowRadius = try c.decodeIfPresent(Double.self, forKey: .glowRadius) ?? 8.0
         idleSleepMinutes = try c.decodeIfPresent(Int.self, forKey: .idleSleepMinutes) ?? 5
+        sayEnabled = try c.decodeIfPresent(Bool.self, forKey: .sayEnabled) ?? false
+        let savedSayUrl = (try c.decodeIfPresent(String.self, forKey: .sayBaseUrl) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        sayBaseUrl = savedSayUrl.isEmpty ? defaultSayBaseUrl : savedSayUrl
+        let savedSayModel = (try c.decodeIfPresent(String.self, forKey: .sayModel) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        sayModel = savedSayModel.isEmpty ? defaultSayModel : savedSayModel
+        sayApiKey = try c.decodeIfPresent(String.self, forKey: .sayApiKey) ?? ""
+        let savedCadence = try c.decodeIfPresent(String.self, forKey: .sayCadence) ?? "normal"
+        sayCadence = ["quiet", "normal", "chatty"].contains(savedCadence) ? savedCadence : "normal"
     }
 }
 
@@ -239,6 +258,8 @@ struct RuntimeState {
     var waitingItems: [PendingWaitItem] = []
     var progressSessions: [ActiveSessionProgress] = []
     var notice: CompletionNoticeItem? = nil
+    /// 当前要显示的台词（nil = 没台词，头顶气泡完全隐藏）
+    var speech: SpeechLine? = nil
 }
 
 struct SettingsSnapshot: Equatable {
@@ -256,6 +277,11 @@ struct SettingsSnapshot: Equatable {
     var glowIntensity: Double = 0.65
     var glowRadius: Double = 8.0
     var idleSleepMinutes: Int = 5
+    var sayEnabled: Bool = false
+    var sayBaseUrl: String = defaultSayBaseUrl
+    var sayModel: String = defaultSayModel
+    var sayApiKey: String = ""
+    var sayCadence: String = "normal"
     var skins: [SkinOption] = []
     var activeModels: [ActiveModelInfo] = []
     var mood: Mood = .connecting

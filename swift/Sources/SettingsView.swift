@@ -122,7 +122,7 @@ struct SettingsView: View {
             switch self {
             case .general: return "系统行为与维护操作"
             case .character: return "选一个喜欢的 AI 娘，点动作预览看看她会做什么"
-            case .pet: return "调整桌宠大小、气泡和空闲休眠"
+            case .pet: return "调整桌宠大小、气泡、说话和空闲休眠"
             case .connection: return "连接本机或远程的 OpenCode 后台服务"
             case .about: return "版本信息与素材署名"
             }
@@ -150,6 +150,11 @@ struct SettingsView: View {
     @State private var pwdText: String = ""
     @State private var testMessage: String = ""
     @State private var testOK: Bool = false
+    @State private var sayUrlText: String = ""
+    @State private var sayModelText: String = ""
+    @State private var sayKeyText: String = ""
+    @State private var sayMessage: String = ""
+    @State private var sayOK: Bool = false
     @State private var hoveredTab: Tab?
     @State private var selectedActionKey: String = "idle"
     @State private var previewToken: Int = 0
@@ -192,6 +197,9 @@ struct SettingsView: View {
         .onAppear {
             urlText = app.settingsSnapshot.customUrl
             pwdText = app.settingsSnapshot.customPassword
+            sayUrlText = app.settingsSnapshot.sayBaseUrl
+            sayModelText = app.settingsSnapshot.sayModel
+            sayKeyText = app.settingsSnapshot.sayApiKey
         }
     }
 
@@ -754,6 +762,89 @@ struct SettingsView: View {
             }
         }
 
+        card(title: "桌宠说话", note: snap.sayEnabled ? (snap.sayApiKey.isEmpty ? "待填密钥" : "已开启") : "已关闭") {
+            VStack(alignment: .leading, spacing: 10) {
+                settingRow("让她根据任务说两句", detail: "只在开工、卡住、等确认、拖太久、完成、出错这些时刻开口；关闭或没填密钥时完全不启用，也不会发任何请求。") {
+                    Toggle("", isOn: Binding(
+                        get: { snap.sayEnabled },
+                        set: { on in
+                            if on { app.applySayConfig(baseUrl: sayUrlText, model: sayModelText, apiKey: sayKeyText) }
+                            app.setSayEnabled(on)
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(green)
+                    .controlSize(.small)
+                }
+                rowDivider
+                VStack(alignment: .leading, spacing: 5) {
+                    fieldLabel("服务地址")
+                    acTextField("https://…/compatible-mode/v1", text: $sayUrlText)
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    fieldLabel("模型")
+                    acTextField("deepseek-v4.1-flash-1214", text: $sayModelText)
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    fieldLabel("密钥")
+                    acSecureField("只保存在这台电脑的 OpenMoyu 配置里", text: $sayKeyText)
+                }
+                HStack(spacing: 6) {
+                    ForEach([("quiet", "安静"), ("normal", "正常"), ("chatty", "多话")], id: \.0) { item in
+                        let selected = snap.sayCadence == item.0
+                        Button {
+                            app.setSayCadence(item.0)
+                        } label: {
+                            Text(item.1)
+                                .font(.system(size: 11.5, weight: selected ? .heavy : .semibold))
+                                .foregroundColor(selected ? Color(hex: "#3d8a63") : brown2)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(selected ? Color(hex: "#eaf7ee") : Color(hex: "#fffefb"))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(selected ? Color(hex: "#7ac97f") : line, lineWidth: selected ? 2 : 1.5)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                HStack(spacing: 8) {
+                    primaryButton("保存并应用") {
+                        sayMessage = ""
+                        app.applySayConfig(baseUrl: sayUrlText, model: sayModelText, apiKey: sayKeyText)
+                    }
+                    softButton("测试一下") {
+                        let url = sayUrlText
+                        let model = sayModelText
+                        let key = sayKeyText
+                        sayMessage = "测试中…"
+                        sayOK = false
+                        Task { @MainActor in
+                            let msg = await app.testSay(baseUrl: url, model: model, apiKey: key)
+                            sayMessage = msg
+                            sayOK = msg.hasPrefix("连接成功")
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                if !sayMessage.isEmpty {
+                    Text(sayMessage)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(sayOK ? greenDark : Color(hex: "#c56a58"))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text("默认用百炼的 DeepSeek Flash（和 OpenCode 起标题是同一个模型）。正常节奏：两句话至少隔 45 秒，5 分钟内最多 3 句。")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(brown2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+
         card(title: "轮廓光晕", note: snap.glowIntensity <= 0.01 ? "关闭" : "\(Int((snap.glowIntensity * 100).rounded()))%") {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 12) {
@@ -969,6 +1060,7 @@ struct SettingsView: View {
         case "动作预览": return "play.rectangle.fill"
         case "桌宠大小": return "arrow.up.left.and.arrow.down.right"
         case "气泡透明度": return "bubble.left.fill"
+        case "桌宠说话": return "bubble.left.and.bubble.right.fill"
         case "空闲休眠": return "moon.zzz.fill"
         case "显示与位置": return "eye.fill"
         case "连接方式": return "network"

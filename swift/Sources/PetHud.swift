@@ -1,0 +1,522 @@
+import Cocoa
+import QuartzCore
+
+func hudColor(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
+    NSColor(
+        srgbRed: CGFloat((hex >> 16) & 0xff) / 255.0,
+        green: CGFloat((hex >> 8) & 0xff) / 255.0,
+        blue: CGFloat(hex & 0xff) / 255.0,
+        alpha: alpha
+    )
+}
+
+// MARK: - 8×8 像素图标点阵（与 Electron 版、旧气泡同一套）
+
+enum PixelIcons {
+    static let maps: [String: [String]] = [
+        "terminal": ["........", "#.......", ".#......", "..#.....", ".#......", "#.......", "....####", "........"],
+        "pencil":   ["......##", "........", "....###.", "...##...", "..##....", ".##.....", "##......", "#......."],
+        "search":   ["..####..", ".#....#.", ".#....#.", ".#....#.", "..####.#", ".....#.#", "......##", "........"],
+        "doc":      [".######.", ".#....#.", ".#.##.#.", ".#....#.", ".#.###.#", ".#....#.", ".######.", "........"],
+        "check":    ["......##", ".....##.", "#...##..", "##.##...", ".###....", "..#.....", "........", "........"],
+        "bang":     ["...##...", "...##...", "...##...", "...##...", "...##...", "........", "...##...", "...##..."],
+        "cross":    ["##....##", "###..###", ".######.", "..####..", "..####..", ".######.", "###..###", "##....##"],
+        "dots":     ["........", "........", "........", "##.##.##", "........", "........", "........", "........"],
+        "gear":     ["...##...", ".#.##.#.", "..####..", "##.##.##", "##.##.##", "..####..", ".#.##.#.", "...##..."],
+        "bulb":     ["..####..", ".######.", "########", "########", ".######.", "..####..", "..####..", "...##..."],
+        "wrench":   ["............", "......###...", ".....###....", ".....##...#.", ".....###.##.", ".....######.", "....######..", "...###......", "..###.......", ".###........", "###.........", "##.........."],
+        "flag":     ["..#.....", "..#.###.", "..#.#.#.", "..#.###.", "..#.....", "..#.....", "..#.....", "..#....."],
+        "globe":    ["..####..", ".#....#.", "#.##.#.#", "#.#..#.#", "#.#..#.#", "#.##.#.#", ".#....#.", "..####.."],
+        "star":     ["...##...", "...##...", "########", ".######.", "..####..", ".##..##.", ".#....#.", "........"],
+        "moon":     ["...####.", "..##....", ".##.....", ".##.....", ".##.....", ".##.....", "..##....", "...####."],
+        "quote":    [".##..##.", ".##..##.", "........", "........", "........", "........", "........", "........"],
+        "sweat":    ["...##...", "...##...", "..####..", "..####..", ".######.", ".######.", "..####..", "...##..."],
+        "heart":    [".##..##.", "########", "########", "########", ".######.", "..####..", "...##...", "........"],
+    ]
+
+    static func draw(_ name: String, in rect: NSRect, color: NSColor) {
+        guard let rows = maps[name], let first = rows.first else { return }
+        let rowCount = rows.count
+        let colCount = first.count
+        let cell = min(rect.width / CGFloat(colCount), rect.height / CGFloat(rowCount))
+        let originX = rect.midX - cell * CGFloat(colCount) / 2
+        let originY = rect.midY - cell * CGFloat(rowCount) / 2
+        color.setFill()
+        for (y, row) in rows.enumerated() {
+            for (x, ch) in row.enumerated() where ch == "#" {
+                let r = NSRect(
+                    x: originX + CGFloat(x) * cell,
+                    y: originY + CGFloat(rowCount - 1 - y) * cell,
+                    width: cell + 0.35,
+                    height: cell + 0.35
+                )
+                NSBezierPath(rect: r).fill()
+            }
+        }
+    }
+
+    static func cgImage(name: String, size: CGFloat, color: NSColor, backing: CGFloat) -> CGImage? {
+        let px = max(1, Int((size * backing).rounded(.up)))
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let cg = CGContext(data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        cg.scaleBy(x: backing, y: backing)
+        cg.clear(CGRect(x: 0, y: 0, width: px, height: px))
+        let ns = NSGraphicsContext(cgContext: cg, flipped: false)
+        let old = NSGraphicsContext.current
+        NSGraphicsContext.current = ns
+        draw(name, in: NSRect(x: 0, y: 0, width: size, height: size), color: color)
+        NSGraphicsContext.current = old
+        return cg.makeImage()
+    }
+}
+
+// MARK: - 状态与情绪的配色 / 图标
+
+struct MoodVisual {
+    let label: String
+    let icon: String
+    let color: NSColor
+    let isAlert: Bool
+
+    static func of(_ mood: Mood) -> MoodVisual {
+        switch mood {
+        case .working: return MoodVisual(label: "干活中", icon: "terminal", color: hudColor(0x4aa8e0), isAlert: false)
+        case .thinking: return MoodVisual(label: "思考中", icon: "bulb", color: hudColor(0x8d7ae6), isAlert: false)
+        case .result: return MoodVisual(label: "整理中", icon: "doc", color: hudColor(0x3fb59a), isAlert: false)
+        case .waiting: return MoodVisual(label: "等你确认", icon: "bang", color: hudColor(0xd6982b), isAlert: true)
+        case .success: return MoodVisual(label: "搞定啦", icon: "check", color: hudColor(0x4fb457), isAlert: false)
+        case .error: return MoodVisual(label: "出错了", icon: "cross", color: hudColor(0xe35a74), isAlert: false)
+        case .idle: return MoodVisual(label: "空闲", icon: "moon", color: hudColor(0xa1938a), isAlert: false)
+        case .connecting: return MoodVisual(label: "连接中", icon: "dots", color: hudColor(0x8fa3b8), isAlert: false)
+        case .offline: return MoodVisual(label: "离线", icon: "cross", color: hudColor(0xb3a69a), isAlert: false)
+        }
+    }
+}
+
+struct EmotionVisual {
+    let color: NSColor
+    let icon: String
+
+    static func of(_ emotion: SpeechEmotion) -> EmotionVisual {
+        switch emotion {
+        case .normal: return EmotionVisual(color: hudColor(0x7ee8ff), icon: "quote")
+        case .proud: return EmotionVisual(color: hudColor(0xc9adff), icon: "star")
+        case .complain: return EmotionVisual(color: hudColor(0xff8aa0), icon: "sweat")
+        case .worry: return EmotionVisual(color: hudColor(0xffd23f), icon: "bang")
+        case .comfort: return EmotionVisual(color: hudColor(0x8dff9c), icon: "heart")
+        }
+    }
+}
+
+// MARK: - 脚底状态牌（暖色纸签：24px 高 + 2px 硬阴影）
+
+final class FootStatusPlateView: NSView {
+    static let plateH: CGFloat = 24
+    static let shadowDY: CGFloat = 2
+    static let totalHeight: CGFloat = 26
+    private static let borderW: CGFloat = 1.5
+    private static let padLeft: CGFloat = 8
+    private static let padRight: CGFloat = 11
+    private static let iconSize: CGFloat = 12
+    private static let iconGap: CGFloat = 6
+    private static let radius: CGFloat = 9
+
+    private(set) var currentMood: Mood = .connecting
+    private var uiScale: CGFloat = 1
+    private var iconBacking: CGFloat = 2
+    private var lastKey: String = ""
+    private let iconLayer = CALayer()
+    private var iconCache: [String: CGImage] = [:]
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        iconLayer.contentsGravity = .resize
+        iconLayer.isOpaque = false
+        layer?.addSublayer(iconLayer)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isOpaque: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func layout() {
+        super.layout()
+        layoutIconLayer()
+    }
+
+    private func labelFont(_ s: CGFloat) -> NSFont {
+        NSFont.systemFont(ofSize: 12 * s, weight: .bold)
+    }
+
+    private func textWidth(_ text: String, _ font: NSFont) -> CGFloat {
+        ceil((text as NSString).size(withAttributes: [.font: font]).width)
+    }
+
+    func measuredWidth(scale s: CGFloat) -> CGFloat {
+        let vis = MoodVisual.of(currentMood)
+        let chrome = (Self.borderW * 2 + Self.padLeft + Self.padRight + Self.iconSize + Self.iconGap) * s
+        return ceil(textWidth(vis.label, labelFont(s)) + chrome)
+    }
+
+    /// 更新状态与视觉；frame 由 PetView 的 layoutPlate 统一摆放
+    func apply(mood: Mood, scale s: CGFloat, backing: CGFloat) {
+        let key = "\(mood.rawValue)|\(s)|\(backing)"
+        guard key != lastKey else { return }
+        let first = lastKey.isEmpty
+        let prev = currentMood
+        lastKey = key
+        currentMood = mood
+        uiScale = s
+        iconBacking = backing
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        updateIconContents()
+        layoutIconLayer()
+        CATransaction.commit()
+        needsDisplay = true
+        syncPulseAnimation()
+
+        guard !first, prev != mood else { return }
+        layer?.removeAnimation(forKey: "bump")
+        layer?.removeAnimation(forKey: "shake")
+        if mood == .error {
+            let a = CAKeyframeAnimation(keyPath: "transform.translation.x")
+            let d = 3 * s
+            a.values = [0, -d, d, -d * 0.66, d * 0.66, 0]
+            a.duration = 0.4
+            a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            layer?.add(a, forKey: "shake")
+        } else {
+            let a = CAKeyframeAnimation(keyPath: "transform.scale")
+            a.values = [1, 1.08, 1]
+            a.keyTimes = [0, 0.45, 1]
+            a.duration = 0.22
+            a.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            layer?.add(a, forKey: "bump")
+        }
+    }
+
+    private func iconColor() -> NSColor {
+        MoodVisual.of(currentMood).color
+    }
+
+    private func updateIconContents() {
+        let vis = MoodVisual.of(currentMood)
+        let key = "\(vis.icon)|\(uiScale)|\(iconBacking)"
+        if let cached = iconCache[key] {
+            iconLayer.contents = cached
+            return
+        }
+        // 图标尺寸按 uiScale 烘焙，颜色固定（每个状态一张）
+        if let img = PixelIcons.cgImage(name: vis.icon, size: Self.iconSize * uiScale, color: vis.color, backing: iconBacking) {
+            if iconCache.count > 40 { iconCache.removeAll() }
+            iconCache[key] = img
+            iconLayer.contents = img
+        }
+    }
+
+    private func layoutIconLayer() {
+        let s = uiScale
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let size = Self.iconSize * s
+        iconLayer.bounds = CGRect(x: 0, y: 0, width: size, height: size)
+        iconLayer.position = CGPoint(
+            x: (Self.borderW + Self.padLeft) * s + size / 2,
+            y: (Self.shadowDY + (Self.plateH - Self.iconSize) / 2) * s + size / 2
+        )
+        CATransaction.commit()
+    }
+
+    private func syncPulseAnimation() {
+        iconLayer.removeAnimation(forKey: "pulse")
+        guard currentMood == .waiting else { return }
+        let op = CAKeyframeAnimation(keyPath: "opacity")
+        op.values = [1, 0.55, 1]
+        op.keyTimes = [0, 0.5, 1]
+        let sc = CAKeyframeAnimation(keyPath: "transform.scale")
+        sc.values = [1, 1.2, 1]
+        sc.keyTimes = [0, 0.5, 1]
+        let g = CAAnimationGroup()
+        g.animations = [op, sc]
+        g.duration = 1.15
+        g.repeatCount = .infinity
+        g.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        iconLayer.add(g, forKey: "pulse")
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 1, bounds.height > 1 else { return }
+        let s = uiScale
+        let vis = MoodVisual.of(currentMood)
+        let alpha: CGFloat = currentMood == .offline ? 0.72 : (currentMood == .connecting ? 0.82 : 1)
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.saveGState()
+        ctx.setAlpha(alpha)
+
+        let border = Self.borderW * s
+        let inset = border / 2
+        let shadowDY = Self.shadowDY * s
+        let plateRect = NSRect(x: inset, y: shadowDY + inset, width: bounds.width - border, height: Self.plateH * s - border)
+        let radius = Self.radius * s
+
+        // 脚边硬阴影
+        let shadowRect = plateRect.offsetBy(dx: 0, dy: -shadowDY)
+        hudColor(0x4a3420, 0.26).setFill()
+        NSBezierPath(roundedRect: shadowRect, xRadius: radius, yRadius: radius).fill()
+
+        // 纸签底
+        let path = NSBezierPath(roundedRect: plateRect, xRadius: radius, yRadius: radius)
+        (vis.isAlert ? hudColor(0xfff6dc) : hudColor(0xfffaf0)).setFill()
+        path.fill()
+
+        // 棕边（等你确认 → 琥珀色；离线 → 虚线）
+        path.lineWidth = border
+        if currentMood == .offline {
+            path.setLineDash([3 * s, 2.5 * s], count: 2, phase: 0)
+        }
+        (vis.isAlert ? vis.color : hudColor(0x6b5140)).setStroke()
+        path.stroke()
+
+        // 状态词
+        let font = labelFont(s)
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: hudColor(0x6b5140)]
+        let text = vis.label as NSString
+        let th = text.size(withAttributes: attrs).height
+        let tx = (Self.borderW + Self.padLeft + Self.iconSize + Self.iconGap) * s
+        text.draw(at: NSPoint(x: tx, y: plateRect.midY - th / 2), withAttributes: attrs)
+        ctx.restoreGState()
+    }
+
+    /// 「搞定啦」：脚边向上迸出小彩纸
+    func playSuccessSparks() {
+        guard bounds.width > 1, let host = layer else { return }
+        let s = uiScale
+        let colors: [NSColor] = [hudColor(0x7dff8a), hudColor(0xffd23f), hudColor(0xff6b8b), hudColor(0x7ee8ff), hudColor(0xc4a8ff)]
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        for i in 0..<8 {
+            let ang = (-90 + (CGFloat(i) - 3.5) * 24) * .pi / 180
+            let dist = (24 + CGFloat.random(in: 0...18)) * s
+            let dx = cos(ang) * dist
+            let dy = sin(ang) * dist
+            let spark = CALayer()
+            spark.bounds = CGRect(x: 0, y: 0, width: 4 * s, height: 4 * s)
+            spark.position = center
+            spark.backgroundColor = colors[i % colors.count].cgColor
+            spark.cornerRadius = 1 * s
+            spark.opacity = 0
+            host.addSublayer(spark)
+
+            let move = CABasicAnimation(keyPath: "position")
+            move.fromValue = NSValue(point: center)
+            move.toValue = NSValue(point: CGPoint(x: center.x + dx, y: center.y + dy))
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 1.0
+            fade.toValue = 0.0
+            let scale = CABasicAnimation(keyPath: "transform.scale")
+            scale.fromValue = 1.0
+            scale.toValue = 0.35
+            let g = CAAnimationGroup()
+            g.animations = [move, fade, scale]
+            g.duration = 0.7
+            g.beginTime = CACurrentMediaTime() + Double(i) * 0.012
+            g.fillMode = .backwards
+            g.timingFunction = CAMediaTimingFunction(controlPoints: 0.15, 0.7, 0.35, 1)
+            spark.add(g, forKey: "spark")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.85 + Double(i) * 0.012) { [weak spark] in
+                spark?.removeFromSuperlayer()
+            }
+        }
+    }
+}
+
+// MARK: - 头顶台词气泡（沿用深蓝像素气泡的骨架：深蓝底 + 米白描边 + 硬阴影 + 底部尖尾）
+
+final class SpeechBubbleView: NSView {
+    static let outlineW: CGFloat = 1
+    static let borderW: CGFloat = 2
+    static let cornerRadius: CGFloat = 6
+    static let shadowDX: CGFloat = 3
+    static let shadowDY: CGFloat = 3
+    static let tailH: CGFloat = 8
+    static let tailHalfW: CGFloat = 8
+    static let tailInnerHalfW: CGFloat = 6
+    static let tailInnerH: CGFloat = 6
+    static let padLeft: CGFloat = 12
+    static let padRight: CGFloat = 13
+    static let padTop: CGFloat = 9
+    static let padBottom: CGFloat = 10
+    static let iconSize: CGFloat = 14
+    static let iconGap: CGFloat = 7
+    static let maxPanelW: CGFloat = 262
+    static let minPanelW: CGFloat = 96
+    static let maxLines: Int = 3
+    /// 文字区域最大宽度（面板 262 扣掉描边、内边距和图标）
+    static let maxTextW: CGFloat = maxPanelW - (borderW * 2 + padLeft + padRight + iconSize + iconGap)
+    private static let lineSpacing: CGFloat = 3.5
+    private static let panelColor = hudColor(0x15122b)
+    private static let inkColor = hudColor(0xf4efe0)
+
+    var line: String = ""
+    var emotion: SpeechEmotion = .normal
+    var uiScale: CGFloat = 1
+    var bubbleOpacity: CGFloat = 1
+    var visible = false
+
+    override var isOpaque: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    private func textFont(_ s: CGFloat) -> NSFont {
+        NSFont.systemFont(ofSize: 13.5 * s, weight: .bold)
+    }
+
+    private func lineHeight(_ s: CGFloat) -> CGFloat {
+        let f = textFont(s)
+        return ceil(f.ascender - f.descender + f.leading)
+    }
+
+    private func attributes(_ s: CGFloat, lineBreak: NSLineBreakMode) -> [NSAttributedString.Key: Any] {
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = Self.lineSpacing * s
+        style.lineBreakMode = lineBreak
+        return [.font: textFont(s), .foregroundColor: Self.inkColor, .paragraphStyle: style]
+    }
+
+    private func chromeWidth(_ s: CGFloat) -> CGFloat {
+        (Self.borderW * 2 + Self.padLeft + Self.padRight + Self.iconSize + Self.iconGap) * s
+    }
+
+    func measuredPanelWidth(_ s: CGFloat) -> CGFloat {
+        let text = line.isEmpty ? "…" : line
+        let natural = ceil((text as NSString).size(withAttributes: [.font: textFont(s)]).width)
+        let textW = min(Self.maxTextW * s, max(20 * s, natural))
+        return ceil(min(Self.maxPanelW * s, max(Self.minPanelW * s, chromeWidth(s) + textW)))
+    }
+
+    private func textAreaSize(panelW: CGFloat, s: CGFloat) -> CGSize {
+        let textW = max(10, panelW - chromeWidth(s))
+        let text = line.isEmpty ? "…" : line
+        let attr = NSAttributedString(string: text, attributes: attributes(s, lineBreak: .byWordWrapping))
+        let maxH = lineHeight(s) * CGFloat(Self.maxLines) + Self.lineSpacing * s * CGFloat(Self.maxLines - 1)
+        let rect = attr.boundingRect(with: CGSize(width: textW, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading])
+        let h = min(ceil(rect.height), maxH)
+        return CGSize(width: textW, height: max(lineHeight(s), h))
+    }
+
+    func measuredPanelHeight(panelW: CGFloat, scale s: CGFloat) -> CGFloat {
+        let ts = textAreaSize(panelW: panelW, s: s)
+        return ceil((Self.borderW * 2 + Self.padTop + Self.padBottom) * s + ts.height)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard visible, !line.isEmpty, bounds.width > 1, let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let s = uiScale
+        let panelW = measuredPanelWidth(s)
+        let panelH = measuredPanelHeight(panelW: panelW, scale: s)
+        let outline = Self.outlineW * s
+        let border = Self.borderW * s
+        let panelRect = NSRect(x: outline, y: Self.tailH * s, width: panelW, height: panelH)
+        let outerRect = panelRect.insetBy(dx: -outline, dy: -outline)
+        let radius = Self.cornerRadius * s
+        let midX = panelRect.midX
+        let baseY = panelRect.minY
+
+        // 右下硬阴影 + 最外层黑色轮廓，让米白描边在浅色桌面也看得清
+        let shadowRect = outerRect.offsetBy(dx: Self.shadowDX * s, dy: -Self.shadowDY * s)
+        NSColor.black.setFill()
+        NSBezierPath(roundedRect: shadowRect, xRadius: radius + outline, yRadius: radius + outline).fill()
+        NSBezierPath(roundedRect: outerRect, xRadius: radius + outline, yRadius: radius + outline).fill()
+
+        // 底部尖头尾巴的黑色轮廓 + 尾口
+        let darkTail = NSBezierPath()
+        darkTail.move(to: NSPoint(x: midX - (Self.tailHalfW + Self.outlineW) * s, y: baseY))
+        darkTail.line(to: NSPoint(x: midX + (Self.tailHalfW + Self.outlineW) * s, y: baseY))
+        darkTail.line(to: NSPoint(x: midX, y: baseY - Self.tailH * s))
+        darkTail.close()
+        darkTail.fill()
+
+        let mouthY = baseY + border
+        let innerW = Self.tailInnerHalfW * s
+        let mouth = NSBezierPath()
+        mouth.move(to: NSPoint(x: midX - innerW, y: baseY))
+        mouth.line(to: NSPoint(x: midX, y: baseY - Self.tailInnerH * s))
+        mouth.line(to: NSPoint(x: midX + innerW, y: baseY))
+        mouth.line(to: NSPoint(x: midX + innerW, y: mouthY))
+        mouth.line(to: NSPoint(x: midX - innerW, y: mouthY))
+        mouth.close()
+
+        // 面板 + 尾巴内部合并成一条路径，按气泡透明度一次填色
+        let interior = NSBezierPath(roundedRect: panelRect, xRadius: radius, yRadius: radius)
+        interior.append(mouth)
+        interior.windingRule = .nonZero
+        ctx.saveGState()
+        ctx.setBlendMode(.clear)
+        NSColor.black.setFill()
+        interior.fill()
+        ctx.restoreGState()
+        let opacity = max(0, min(1, bubbleOpacity))
+        Self.panelColor.withAlphaComponent(opacity).setFill()
+        interior.fill()
+
+        // 2px 米白描边（尾口处断开）
+        let borderInset = border / 2
+        let borderPath = NSBezierPath(
+            roundedRect: panelRect.insetBy(dx: borderInset, dy: borderInset),
+            xRadius: max(0, radius - borderInset),
+            yRadius: max(0, radius - borderInset)
+        )
+        let borderClip = NSBezierPath(rect: bounds.insetBy(dx: -2, dy: -2))
+        borderClip.append(mouth)
+        borderClip.windingRule = .evenOdd
+        NSGraphicsContext.saveGraphicsState()
+        borderClip.addClip()
+        Self.inkColor.setStroke()
+        borderPath.lineWidth = border
+        borderPath.stroke()
+        NSGraphicsContext.restoreGraphicsState()
+
+        // 米白尾巴
+        let creamTail = NSBezierPath()
+        creamTail.move(to: NSPoint(x: midX - Self.tailHalfW * s, y: baseY))
+        creamTail.line(to: NSPoint(x: midX + Self.tailHalfW * s, y: baseY))
+        creamTail.line(to: NSPoint(x: midX, y: baseY - (Self.tailH - Self.outlineW) * s))
+        creamTail.close()
+        let tailClip = NSBezierPath(rect: bounds.insetBy(dx: -2, dy: -2))
+        tailClip.append(mouth)
+        tailClip.windingRule = .evenOdd
+        NSGraphicsContext.saveGraphicsState()
+        tailClip.addClip()
+        Self.inkColor.setFill()
+        creamTail.fill()
+        NSGraphicsContext.restoreGraphicsState()
+
+        // 情绪强调色：左侧小竖条 + 像素图标
+        let ev = EmotionVisual.of(emotion)
+        let barRect = NSRect(x: panelRect.minX + border + 1 * s, y: panelRect.minY + 10 * s, width: 2.5 * s, height: panelRect.height - 20 * s)
+        ev.color.setFill()
+        NSBezierPath(roundedRect: barRect, xRadius: 1.25 * s, yRadius: 1.25 * s).fill()
+
+        let ts = textAreaSize(panelW: panelW, s: s)
+        let innerTop = panelRect.maxY - border
+        let textTop = innerTop - Self.padTop * s
+        let iconSide = Self.iconSize * s
+        let iconRect = NSRect(
+            x: panelRect.minX + (Self.borderW + Self.padLeft) * s,
+            y: textTop - lineHeight(s) / 2 - iconSide / 2,
+            width: iconSide,
+            height: iconSide
+        )
+        PixelIcons.draw(ev.icon, in: iconRect, color: ev.color)
+
+        // 台词文字（最多三行，超出末尾省略）
+        let textX = panelRect.minX + (Self.borderW + Self.padLeft + Self.iconSize + Self.iconGap) * s
+        let textRect = NSRect(x: textX, y: textTop - ts.height, width: ts.width, height: ts.height)
+        let attr = NSAttributedString(string: line, attributes: attributes(s, lineBreak: .byWordWrapping))
+        attr.draw(with: textRect, options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine], context: nil)
+    }
+}
