@@ -391,6 +391,7 @@ final class PetView: NSView {
         speechBubble.emotion = line.emotion
         speechBubble.visible = true
         layoutSpeechBubble()
+        speechBubble.startTypewriter()
         speechBubble.needsDisplay = true
         if !replacing {
             hidePlateForSpeech(token: token)
@@ -413,6 +414,7 @@ final class PetView: NSView {
             return
         }
         speechFadingOut = true
+        speechBubble.stopTypewriter()
         hudAnimToken += 1
         let token = hudAnimToken
         guard let l = speechBubble.layer else {

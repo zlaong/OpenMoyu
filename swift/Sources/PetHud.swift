@@ -1089,6 +1089,10 @@ final class SpeechBubbleView: NSView {
     var uiScale: CGFloat = 1
     var bubbleOpacity: CGFloat = 1
     var visible = false
+    /// 当前逐字显现到第几个可见字符（Int.max 表示整句直接显示）
+    var revealedCount: Int = Int.max
+    private var revealWork: DispatchWorkItem?
+    private var revealToken = 0
 
     override var isOpaque: Bool { false }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -1187,6 +1191,78 @@ final class SpeechBubbleView: NSView {
         return NSSize(width: panelW + Self.marginX * 2 * s, height: Self.tailH * s + panelH + Self.topExtra * s)
     }
 
+    /// 本地逐字显现：气泡外框已按完整台词固定，只逐步揭示文字，不改变宽高和换行
+    func startTypewriter() {
+        revealWork?.cancel()
+        revealWork = nil
+        revealToken += 1
+        let token = revealToken
+        let total = plainLine.count
+        guard total > 0 else {
+            revealedCount = 0
+            needsDisplay = true
+            return
+        }
+        revealedCount = 0
+        needsDisplay = true
+        scheduleReveal(token: token, delay: revealInterval(total: total))
+    }
+
+    func stopTypewriter(showAll: Bool = true) {
+        revealToken += 1
+        revealWork?.cancel()
+        revealWork = nil
+        if showAll {
+            revealedCount = Int.max
+            needsDisplay = true
+        }
+    }
+
+    private func revealInterval(total: Int) -> Double {
+        max(0.022, min(0.035, 0.5 / Double(max(1, total))))
+    }
+
+    private func scheduleReveal(token: Int, delay: Double) {
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.revealToken == token else { return }
+            let total = self.plainLine.count
+            guard self.revealedCount < total else {
+                self.revealWork = nil
+                return
+            }
+            self.revealedCount += 1
+            self.needsDisplay = true
+            var extra = 0.0
+            let plain = self.plainLine
+            if let idx = plain.index(plain.startIndex, offsetBy: self.revealedCount - 1, limitedBy: plain.endIndex), idx < plain.endIndex {
+                let ch = plain[idx]
+                if "，。！？…、；：～,!?.;:".contains(ch) { extra = 0.08 }
+            }
+            self.scheduleReveal(token: token, delay: self.revealInterval(total: max(1, total)) + extra)
+        }
+        revealWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    /// 按可见字符数裁剪富文本前缀（保留 [[重点]] 的着色）
+    private func attributedPrefix(_ attr: NSAttributedString, characters n: Int) -> NSAttributedString {
+        let total = plainLine.count
+        guard n < total else { return attr }
+        guard n > 0 else { return NSAttributedString() }
+        let ns = attr.string as NSString
+        var end = 0
+        var seen = 0
+        ns.enumerateSubstrings(in: NSRange(location: 0, length: ns.length), options: .byComposedCharacterSequences) { _, range, _, stop in
+            if seen >= n {
+                stop.pointee = true
+                return
+            }
+            end = range.location + range.length
+            seen += 1
+        }
+        return attr.attributedSubstring(from: NSRange(location: 0, length: end))
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard visible, !line.isEmpty, bounds.width > 1, let ctx = NSGraphicsContext.current?.cgContext else { return }
         let s = uiScale
@@ -1262,7 +1338,8 @@ final class SpeechBubbleView: NSView {
             width: panelRect.width - (Self.padLeft + Self.padRight) * s,
             height: panelRect.height - Self.padTop * s - Self.padBottom * s
         )
-        let attr = styledText(scale: s)
+        let fullAttr = styledText(scale: s)
+        let attr = revealedCount < plainLine.count ? attributedPrefix(fullAttr, characters: revealedCount) : fullAttr
         attr.draw(with: textRect, options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine], context: nil)
 
         ctx.restoreGState()
