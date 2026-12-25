@@ -2447,9 +2447,9 @@ final class PetController: NSObject, ObservableObject {
         panel.setFrameOrigin(NSPoint(x: x, y: y))
     }
 
-    /// 干活中、等你确认需要动画；其余状态静止
+    /// 干活中（速度线）、思考中（气泡上冒）、连接中（尾巴摆动）需要两帧动画；其余状态静止
     func syncMenuBarAnimation(_ mood: Mood) {
-        guard mood == .working || mood == .waiting else {
+        guard mood == .working || mood == .thinking || mood == .connecting else {
             menuBarTimer?.invalidate()
             menuBarTimer = nil
             menuBarMood = nil

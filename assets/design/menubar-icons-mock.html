@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  :root {
+    --brown: #6b5440;
+    --brown2: #8f7560;
+    --cream1: #fffef8;
+    --cream2: #fbf4e4;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; width: 1240px; min-height: 1060px;
+    font-family: "SF Pro Rounded", -apple-system, "PingFang SC", sans-serif;
+    color: var(--brown);
+    background:
+      radial-gradient(1200px 500px at 18% -10%, #fff8ec 0%, rgba(255,248,236,0) 60%),
+      linear-gradient(145deg, #e9f3ec 0%, #f6efe2 55%, #eef4e7 100%);
+    padding: 40px 54px 34px;
+    position: relative;
+  }
+  body::before {
+    content: ""; position: absolute; inset: 0;
+    background-image: radial-gradient(rgba(170,150,120,.14) 1px, transparent 1.2px);
+    background-size: 14px 14px; pointer-events: none;
+  }
+  h1 { font-size: 25px; margin: 0 0 6px; font-weight: 800; position: relative; z-index: 1; }
+  .sub { font-size: 13.5px; color: var(--brown2); margin-bottom: 22px; line-height: 1.6; max-width: 1080px; position: relative; z-index: 1; }
+  .section-title { font-size: 14px; font-weight: 800; margin: 22px 0 12px; display: flex; align-items: center; gap: 8px; position: relative; z-index: 1; }
+  .section-title i { width: 9px; height: 9px; border-radius: 50%; background: #7ac7e0; display: inline-block; }
+
+  .menubar-demo {
+    position: relative; z-index: 1;
+    border-radius: 16px;
+    padding: 0 20px;
+    height: 40px;
+    display: flex; align-items: center; gap: 18px;
+    margin-bottom: 10px;
+    overflow: hidden;
+  }
+  .menubar-demo.light { background: rgba(255,255,255,.72); color: #111; box-shadow: 0 4px 14px rgba(94,70,44,.12); }
+  .menubar-demo.dark { background: #2a2724; color: #fff; box-shadow: 0 4px 14px rgba(0,0,0,.25); }
+  .menubar-demo .item { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 600; letter-spacing: .2px; }
+  .menubar-demo .item svg { width: 19px; height: 19px; display: block; }
+  .menubar-demo .spacer { flex: 1; }
+  .menubar-demo .clock { font-size: 13px; font-weight: 500; opacity: .9; }
+
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; position: relative; z-index: 1; }
+  .card {
+    background: linear-gradient(180deg, var(--cream1), var(--cream2));
+    border: 1px solid rgba(184,155,122,.42);
+    border-radius: 18px;
+    box-shadow: inset 0 1.5px 0 rgba(255,255,255,.9), 0 5px 14px rgba(94,70,44,.13);
+    padding: 14px 16px;
+    display: flex; align-items: center; gap: 14px;
+  }
+  .card .iconbox {
+    width: 62px; height: 62px; border-radius: 16px; flex: none;
+    background: #e0f4fc; color: #2c7fa3;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .card .iconbox svg { width: 54px; height: 54px; }
+  .card .meta { flex: 1; min-width: 0; }
+  .card .name { font-size: 14px; font-weight: 800; }
+  .card .name small { font-size: 11px; color: var(--brown2); font-weight: 700; margin-left: 6px; }
+  .card .desc { font-size: 12px; color: var(--brown2); line-height: 1.5; margin-top: 3px; }
+  .frames { display: flex; gap: 6px; margin-top: 6px; }
+  .frames .mini { width: 28px; height: 28px; border-radius: 9px; background: rgba(44,127,163,.10); color: #2c7fa3; display: flex; align-items: center; justify-content: center; }
+  .frames .mini svg { width: 22px; height: 22px; }
+  .frames .lbl { font-size: 10px; color: var(--brown2); font-weight: 700; align-self: center; }
+
+  .note { position: relative; z-index: 1; margin-top: 18px; display: flex; gap: 12px; flex-wrap: wrap; font-size: 12.5px; color: var(--brown2); }
+  .note span { background: rgba(255,253,247,.76); padding: 8px 13px; border-radius: 12px; }
+  .note b { color: var(--brown); }
+</style>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute">
+    <defs>
+      <!-- 方案 C：始终只有一条完整的小鱼作为唯一主体，没有任何角标 / 圆徽章 -->
+      <!-- 鱼身与尾巴拆开，方便只摆尾巴（等你 / 连接 / 出错 / 完成） -->
+      <path id="fishCore" d="M3.1 12.3 C3.1 10.9 4.1 9.6 5.7 8.7 C7.3 7.7 9.2 7.3 11.0 7.5 C11.4 6.2 12.2 5.2 13.2 4.9 C13.7 4.75 14.1 5.05 13.9 5.5 C13.55 6.3 13.3 7.0 13.5 7.9 C14.0 8.9 14.2 10.1 14.1 11.2 C13.9 12.0 13.9 12.8 14.0 13.5 C12.9 16.0 11.2 17.2 8.9 17.2 C6.4 17.2 4.3 16.1 3.5 14.2 C3.2 13.6 3.1 12.9 3.1 12.3 Z"/>
+      <path id="fishTail" d="M13.2 11.0 C15.1 9.9 17.0 8.5 19.2 7.7 C18.6 9.2 18.0 10.9 16.4 12.1 C17.8 13.1 18.5 14.8 19.0 16.9 C16.8 15.8 15.0 14.4 13.2 13.6 Z"/>
+      <path id="fishFull" d="M3.1 12.3 C3.1 10.9 4.1 9.6 5.7 8.7 C7.3 7.7 9.2 7.3 11.0 7.5 C11.4 6.2 12.2 5.2 13.2 4.9 C13.7 4.75 14.1 5.05 13.9 5.5 C13.55 6.3 13.3 7.0 13.5 7.9 C14.0 8.9 14.2 10.1 14.1 11.2 C15.4 10.0 17.1 8.5 19.2 7.7 C18.6 9.2 18.0 10.9 16.4 12.1 C17.8 13.1 18.5 14.8 19.0 16.9 C17.0 15.9 15.4 14.5 14.0 13.5 C12.9 16.0 11.2 17.2 8.9 17.2 C6.4 17.2 4.3 16.1 3.5 14.2 C3.2 13.6 3.1 12.9 3.1 12.3 Z"/>
+
+      <!-- 空闲：普通小鱼 -->
+      <mask id="m-idle" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+        <rect width="24" height="24" fill="black"/>
+        <g transform="translate(1.5,2.0) scale(0.9)">
+          <use href="#fishCore" fill="white"/>
+          <use href="#fishTail" fill="white"/>
+          <circle cx="7.0" cy="11.3" r="1.55" fill="black"/>
+        </g>
+      </mask>
+      <symbol id="mb-idle" viewBox="0 0 24 24"><rect width="24" height="24" fill="currentColor" mask="url(#m-idle)"/></symbol>
+
+      <!-- 干活中：两条速度线，两帧错位 1.4 -->
+      <mask id="m-working1" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+        <rect width="24" height="24" fill="black"/>
+        <g transform="translate(-0.8,2.0) scale(0.9)">
+          <use href="#fishCore" fill="white"/>
+          <use href="#fishTail" fill="white"/>
+          <circle cx="7.0" cy="11.3" r="1.55" fill="black"/>
+        </g>
+        <g fill="none" stroke="white" stroke-width="1.9" stroke-linecap="round">
+          <path d="M19.4 9.4 H22.8"/>
+          <path d="M19.4 14.6 H22.0"/>
+        </g>
+      </mask>
+      <symbol id="mb-working1" viewBox="0 0 24 24"><rect width="24" height="24" fill="currentColor" mask="url(#m-working1)"/></symbol>
+      <mask id="m-working2" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+        <rect width="24" height="24" fill="black"/>
+        <g transform="translate(-0.8,2.0) scale(0.9)">
+          <use href="#fishCore" fill="white"/>
+          <use href="#fishTail" fill="white"/>
+          <circle cx="7.0" cy="11.3" r="1.55" fill="black"/>
+        </g>
+        <g fill="none" stroke="white" stroke-width="1.9" stroke-linecap="round">
+          <path d="M18.0 9.4 H21.4"/>
+          <path d="M18.0 14.6 H20.6"/>
+        </g>
+      </mask>
+      <symbol id="mb-working2" viewBox="0 0 24 24"><rect width="24" height="24" fill="currentColor" mask="url(#m-working2)"/></symbol>
+
+      <!-- 思考中：上瞟半闭眼 + 两颗向上冒的小气泡，两帧上移复位 -->
+      <mask id="m-thinking1" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+        <rect width="24" height="24" fill="black"/>
+        <g transform="translate(1.2,2.0) scale(0.9)">
+          <use href="#fishCore" fill="white"/>
+          <use href="#fishTail" fill="white"/>
+          <ellipse cx="7.0" cy="10.5" rx="1.55" ry="0.85" fill="black"/>
+        </g>
+        <circle cx="14.8" cy="4.6" r="0.95" fill="white"/>
+        <circle cx="17.2" cy="3.0" r="1.4" fill="white"/>
+      </mask>
+      <symbol id="mb-thinking1" viewBox="0 0 24 24"><rect width="24" height="24" fill="currentColor" mask="url(#m-thinking1)"/></symbol>
+      <mask id="m-thinking2" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+        <rect width="24" height="24" fill="black"/>
+        <g transform="translate(1.2,2.0) scale(0.9)">
+          <use href="#fishCore" fill="white"/>
+          <use href="#fishTail" fill="white"/>
+          <ellipse cx="7.0" cy="10.5" rx="1.55" ry="0.85" fill="black"/>
+        </g>
+        <circle cx="14.8" cy="3.8" r="0.95" fill="white"/>
+        <circle cx="17.2" cy="2.2" r="1.4" fill="white"/>
+      </mask>
+      <symbol id="mb-thinking2" viewBox="0 0 24 24"><rect width="24" height="24" fill="currentColor" mask="url(#m-thinking2)"/></symbol>
+
+      <!-- 整理中：嘴下叼一张小纸页（3.8×4.8，rotate -12°），页内一条横线 -->
+      <mask id="m-result" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+        <rect width="24" height="24" fill="black"/>
+        <g transform="translate(1.5,1.4) scale(0.9)">
+          <use href="#fishCore" fill="white"/>
+          <use href="#fishTail" fill="white"/>
+          <circle cx="7.0" cy="11.3" r="1.55" fill="black"/>
+        </g>
+        <g transform="translate(3.9,16.4) rotate(-12)">
+          <rect x="-3.0" y="-3.5" width="6.0" height="7.0" rx="1.6" fill="black"/>
+          <rect x="-1.9" y="-2.4" width="3.8" height="4.8" rx="0.7" fill="white"/>
+          <path d="M-0.95 0.4 H0.95" fill="none" stroke="black" stroke-width="0.85" stroke-linecap="round"/>
+        </g>
+      </mask>
+      <symbol id="mb-result" viewBox="0 0 24 24"><rect width="24" height="24" fill="currentColor" mask="url(#m-result)"/></symbol>
+
+      <!-- 等你确认：眼睛放大到 r1.8，尾巴上翘 14° -->
+      <mask id="m-waiting" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+        <rect width="24" height="24" fill="black"/>
+        <g transform="translate(1.4,2.0) scale(0.9)">
+          <use href="#fishCore" fill="white"/>
+          <use href="#fishTail" fill="white" transform="rotate(-14 14 12.8)"/>
+          <circle cx="7.0" cy="11.3" r="1.8" fill="black"/>
+        </g>
+      </mask>
+      <symbol id="mb-waiting" viewBox="0 0 24 24"><rect width="24" height="24" fill="currentColor" mask="url(#m-waiting)"/></symbol>
+
+      <!-- 完成：笑眼弧线，整条鱼轻转 -6°，尾巴跟着抬高 -->
+      <mask id="m-success" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+        <rect width="24" height="24" fill="black"/>
+        <g transform="translate(1.5,2.0) scale(0.9) rotate(-6 11 12)">
+          <use href="#fishCore" fill="white"/>
+          <use href="#fishTail" fill="white" transform="rotate(-8 14 12.8)"/>
+          <path d="M5.4 11.5 Q7 9.4 8.6 11.5" fill="none" stroke="black" stroke-width="1.6" stroke-linecap="round"/>
+        </g>
+      </mask>
+      <symbol id="mb-success" viewBox="0 0 24 24"><rect width="24" height="24" fill="currentColor" mask="url(#m-success)"/></symbol>
+
+      <!-- 出错：平线眼，额前汗滴，尾巴下垂 12°，鱼身缩到 0.86 并下沉 -->
+      <mask id="m-error" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+        <rect width="24" height="24" fill="black"/>
+        <g transform="translate(2.0,2.7) scale(0.86)">
+          <use href="#fishCore" fill="white"/>
+          <use href="#fishTail" fill="white" transform="rotate(12 14 12.8)"/>
+          <path d="M5.6 11.3 H8.4" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round"/>
+        </g>
+        <path d="M5.1 5.5 C4.1 6.7 4.0 7.6 4.5 8.2 C5.0 8.7 5.9 8.5 6.1 7.7 C6.3 7.0 5.9 6.2 5.1 5.5 Z" fill="white"/>
+        <path d="M4.4 7.4 C4.5 7.8 4.8 8.0 5.1 8.0" fill="none" stroke="black" stroke-width="0.7" stroke-linecap="round"/>
+      </mask>
+      <symbol id="mb-error" viewBox="0 0 24 24"><rect width="24" height="24" fill="currentColor" mask="url(#m-error)"/></symbol>
+
+      <!-- 连接中：无附加元素，整条鱼前倾 -4°，尾巴左右摆 ±10° 两帧 -->
+      <mask id="m-connecting1" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+        <rect width="24" height="24" fill="black"/>
+        <g transform="translate(1.5,2.0) scale(0.9) rotate(-4 11 12)">
+          <use href="#fishCore" fill="white"/>
+          <use href="#fishTail" fill="white" transform="rotate(-10 14 12.8)"/>
+          <circle cx="7.0" cy="11.3" r="1.55" fill="black"/>
+        </g>
+      </mask>
+      <symbol id="mb-connecting1" viewBox="0 0 24 24"><rect width="24" height="24" fill="currentColor" mask="url(#m-connecting1)"/></symbol>
+      <mask id="m-connecting2" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+        <rect width="24" height="24" fill="black"/>
+        <g transform="translate(1.5,2.0) scale(0.9) rotate(-4 11 12)">
+          <use href="#fishCore" fill="white"/>
+          <use href="#fishTail" fill="white" transform="rotate(10 14 12.8)"/>
+          <circle cx="7.0" cy="11.3" r="1.55" fill="black"/>
+        </g>
+      </mask>
+      <symbol id="mb-connecting2" viewBox="0 0 24 24"><rect width="24" height="24" fill="currentColor" mask="url(#m-connecting2)"/></symbol>
+
+      <!-- 离线：空心描边小鱼 -->
+      <symbol id="mb-offline" viewBox="0 0 24 24">
+        <g transform="translate(1.5,2.0) scale(0.9)">
+          <use href="#fishFull" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>
+          <circle cx="7.0" cy="11.3" r="1.3" fill="currentColor"/>
+        </g>
+      </symbol>
+    </defs>
+  </svg>
+
+  <h1>菜单栏 · 摸鱼小鱼状态图标（方案 C：只靠小鱼姿态表达）</h1>
+  <div class="sub">不再叠加任何圆徽章或角标，图标始终是一条完整小鱼：眼神 + 尾巴姿态 + 贴身小细节（气泡 / 纸页 / 汗滴）区分状态，状态含义由旁边的两字文字兜底。19pt 模板图，自动适配浅色 / 深色菜单栏。</div>
+
+  <div class="section-title"><i></i>真实菜单栏效果（19pt 原大）</div>
+  <div class="menubar-demo light">
+    <span class="item"><svg><use href="#mb-working1"/></svg>干活</span>
+    <span class="item"><svg><use href="#mb-thinking1"/></svg>思考</span>
+    <span class="item"><svg><use href="#mb-result"/></svg>整理</span>
+    <span class="item"><svg><use href="#mb-waiting"/></svg>等你</span>
+    <span class="item"><svg><use href="#mb-success"/></svg>完成</span>
+    <span class="item"><svg><use href="#mb-error"/></svg>出错</span>
+    <span class="item"><svg><use href="#mb-idle"/></svg>空闲</span>
+    <span class="item"><svg><use href="#mb-connecting1"/></svg>连接</span>
+    <span class="item"><svg><use href="#mb-offline"/></svg>离线</span>
+    <span class="spacer"></span>
+    <span class="clock">周三 16:48</span>
+  </div>
+  <div class="menubar-demo dark">
+    <span class="item"><svg><use href="#mb-working1"/></svg>干活</span>
+    <span class="item"><svg><use href="#mb-thinking1"/></svg>思考</span>
+    <span class="item"><svg><use href="#mb-result"/></svg>整理</span>
+    <span class="item"><svg><use href="#mb-waiting"/></svg>等你</span>
+    <span class="item"><svg><use href="#mb-success"/></svg>完成</span>
+    <span class="item"><svg><use href="#mb-error"/></svg>出错</span>
+    <span class="item"><svg><use href="#mb-idle"/></svg>空闲</span>
+    <span class="item"><svg><use href="#mb-connecting1"/></svg>连接</span>
+    <span class="item"><svg><use href="#mb-offline"/></svg>离线</span>
+    <span class="spacer"></span>
+    <span class="clock">周三 16:48</span>
+  </div>
+
+  <div class="section-title"><i style="background:#9be6cc"></i>9 种状态放大示意</div>
+  <div class="grid">
+    <div class="card">
+      <div class="iconbox"><svg><use href="#mb-working1"/></svg></div>
+      <div class="meta">
+        <div class="name">干活中 <small>working</small></div>
+        <div class="desc">身后两条速度线，0.5s 两帧错位 1.4</div>
+        <div class="frames">
+          <div class="mini"><svg><use href="#mb-working1"/></svg></div>
+          <div class="mini"><svg><use href="#mb-working2"/></svg></div>
+          <span class="lbl">两帧循环</span>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="iconbox" style="background:#ede7fa;color:#7459b4"><svg><use href="#mb-thinking1"/></svg></div>
+      <div class="meta">
+        <div class="name">思考中 <small>thinking</small></div>
+        <div class="desc">上瞟半闭眼，背部上方两颗小气泡；两帧上移 0.8 复位</div>
+        <div class="frames">
+          <div class="mini" style="background:rgba(116,89,180,.12);color:#7459b4"><svg><use href="#mb-thinking1"/></svg></div>
+          <div class="mini" style="background:rgba(116,89,180,.12);color:#7459b4"><svg><use href="#mb-thinking2"/></svg></div>
+          <span class="lbl">两帧循环</span>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="iconbox" style="background:#ddf5ec;color:#2c8f6e"><svg><use href="#mb-result"/></svg></div>
+      <div class="meta">
+        <div class="name">整理中 <small>result</small></div>
+        <div class="desc">嘴下叼一张微微倾斜的小纸页，页内一条横线；静态</div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="iconbox" style="background:#fff0c2;color:#96700f"><svg><use href="#mb-waiting"/></svg></div>
+      <div class="meta">
+        <div class="name">等你确认 <small>waiting</small></div>
+        <div class="desc">眼睛放大到 r1.8，尾巴上翘 14°，像探出头张望；静态</div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="iconbox" style="background:#d7f2dd;color:#2f8a5b"><svg><use href="#mb-success"/></svg></div>
+      <div class="meta">
+        <div class="name">完成 <small>success</small></div>
+        <div class="desc">笑眼弧线，整条鱼轻转 -6° 尾巴抬高；静态</div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="iconbox" style="background:#ffe0d6;color:#b24f3b"><svg><use href="#mb-error"/></svg></div>
+      <div class="meta">
+        <div class="name">出错 <small>error</small></div>
+        <div class="desc">平线眼 + 额前汗滴，尾巴下垂 12°，鱼身略缩并下沉；静态</div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="iconbox" style="background:#efe8db;color:#7d6d58"><svg><use href="#mb-idle"/></svg></div>
+      <div class="meta">
+        <div class="name">空闲 <small>idle</small></div>
+        <div class="desc">唯一主体的小鱼，放松待机；静态</div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="iconbox"><svg><use href="#mb-connecting1"/></svg></div>
+      <div class="meta">
+        <div class="name">连接中 <small>connecting</small></div>
+        <div class="desc">没有附加元素：整条鱼前倾 -4°，尾巴左右摆 ±10° 两帧</div>
+        <div class="frames">
+          <div class="mini"><svg><use href="#mb-connecting1"/></svg></div>
+          <div class="mini"><svg><use href="#mb-connecting2"/></svg></div>
+          <span class="lbl">两帧循环</span>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="iconbox" style="background:#efe8db;color:#7d6d58"><svg><use href="#mb-offline"/></svg></div>
+      <div class="meta">
+        <div class="name">离线 <small>offline</small></div>
+        <div class="desc">空心描边小鱼，圆头粗线，一眼区分断开状态；静态</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="note">
+    <span><b>单一主体</b>：所有状态共用一条完整小鱼，不再有任何角标 / 徽章，鱼身自然饱满、轮廓清楚</span>
+    <span><b>区分线索</b>：眼神区分思考 / 等你 / 完成 / 出错；尾巴姿态区分干活 / 连接 / 等你 / 出错；贴身细节只用于思考（气泡）、整理（纸页）、出错（汗滴）</span>
+    <span><b>动画</b>：干活中、思考中、连接中走两帧循环，其余 6 个状态静态单图</span>
+  </div>
+</body>
+</html>
