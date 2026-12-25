@@ -60,7 +60,7 @@ final class PetController: NSObject, ObservableObject {
     var petWindow: PetPanel?
     let petView = PetView(frame: NSRect(x: 0, y: 0, width: 416, height: 372))
     var settingsWindow: NSWindow?
-    var globalMouseMonitor: Any?
+    var mousePollTimer: Timer?
     var localMouseMonitor: Any?
 
     // 网络 / 状态机
@@ -164,6 +164,7 @@ final class PetController: NSObject, ObservableObject {
     /// 每个会话最近一次有实质内容的用户输入（来自会话消息，不是自动生成的会话标题）
     var sessionGoal: [String: (text: String, at: Double)] = [:]
     private var goalFetching = Set<String>()
+    private var goalFetchAt: [String: Double] = [:]
 
     var tickTimer: Timer?
     var sseTask: Task<Void, Never>?
@@ -252,7 +253,8 @@ final class PetController: NSObject, ObservableObject {
     func stop() {
         tickTimer?.invalidate()
         sseTask?.cancel()
-        if let m = globalMouseMonitor { NSEvent.removeMonitor(m) }
+        mousePollTimer?.invalidate()
+        mousePollTimer = nil
         if let m = localMouseMonitor { NSEvent.removeMonitor(m) }
     }
 
@@ -836,7 +838,7 @@ final class PetController: NSObject, ObservableObject {
                 sessionSteps.removeValue(forKey: sid)
                 pendingFailureDetail.removeValue(forKey: sid)
                 sessionFailures.removeValue(forKey: sid)
-                if !isChildSession(sid) { refreshGoalSoon(sid) }
+                if !isChildSession(sid) { refreshGoalSoon(sid, force: true) }
             }
             lastAnyActivity = now
             updateLastActive(sid)
@@ -1285,8 +1287,11 @@ final class PetController: NSObject, ObservableObject {
     // MARK: - 桌宠说话：任务近况
 
     /// 异步刷新某会话的"最近一次有实质内容的用户输入"，失败或超时就保留上一次的结果
-    private func refreshGoalSoon(_ sid: String) {
+    private func refreshGoalSoon(_ sid: String, force: Bool = false) {
         if goalFetching.contains(sid) { return }
+        let now = nowSec()
+        if !force, now - (goalFetchAt[sid] ?? -1e9) < 10 { return }
+        goalFetchAt[sid] = now
         goalFetching.insert(sid)
         Task { @MainActor in
             defer { self.goalFetching.remove(sid) }
@@ -2250,9 +2255,14 @@ final class PetController: NSObject, ObservableObject {
     }
 
     func installMouseMonitors() {
-        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved]) { [weak self] _ in
-            self?.scheduleMouseCheck(NSEvent.mouseLocation)
+        // 不用全局 mouseMoved 监听：鼠标在系统里任何地方移动都会把主线程叫醒处理事件。
+        // 改成 20Hz 轻量轮询位置，只在进入/离开桌宠可点区域时切换窗口的点击穿透。
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            guard let self = self, let win = self.petWindow, self.config.petVisible, !self.autoHidden else { return }
+            self.updateMouseAtScreen(NSEvent.mouseLocation)
         }
+        RunLoop.main.add(timer, forMode: .common)
+        mousePollTimer = timer
         localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved]) { [weak self] event in
             self?.scheduleMouseCheck(NSEvent.mouseLocation)
             return event
