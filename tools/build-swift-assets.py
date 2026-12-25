@@ -192,7 +192,8 @@ def main():
             used.update(arr)
         for k in ('idle', 'drag', 'clickHappy', 'workingEdit', 'workingSearch'):
             if names.get(k): used.add(names[k])
-        for n in list(work) + list(sleep):
+        # 旧版低清睡觉起止已废弃，只打包中间那段高清「沙发打瞌睡」
+        for n in list(work) + (sleep[1:2] if len(sleep) > 1 else []):
             if n: used.add(n)
         used.update(pools.get('cueMap', {}).values())
         fish_files = {}
@@ -252,8 +253,8 @@ def main():
                 'workingSearch': names.get('workingSearch'),
                 'idle': names.get('idle', '待机呼吸休闲'),
                 'sleep': sleep[1] if len(sleep) > 1 else None,
-                'sleepStart': sleep[0] if len(sleep) > 0 else None,
-                'sleepWake': sleep[2] if len(sleep) > 2 else None,
+                'sleepStart': None,
+                'sleepWake': None,
                 'drag': (pools.get('names') or {}).get('drag'),
                 'thinking': work[0] if len(work) > 0 else None,
                 'working': work[1] if len(work) > 1 else None,

@@ -1602,14 +1602,8 @@ final class PetController: NSObject, ObservableObject {
                 self.sleepWorkItem = nil
                 guard let cur = self.lastState, cur.mood == .idle, !self.petView.dragging, self.config.petVisible, let def = self.manifest.skins[self.effectiveSkinId] else { return }
                 self.sleepStarted = true
-                if let start = def.clips.sleepStart, def.files[start] != nil {
-                    self.playClip(start, loop: false) { [weak self] in
-                        guard let self = self, self.sleepStarted else { return }
-                        self.playClip(def.clips.sleep ?? def.clips.idle, loop: true, onEnded: nil)
-                    }
-                } else {
-                    self.playClip(def.clips.sleep ?? def.clips.idle, loop: true, onEnded: nil)
-                }
+                // 旧版低清「睡觉-开始 / 睡觉-起来」素材已废弃，直接进入高清「沙发打瞌睡」循环
+                self.playClip(def.clips.sleep ?? def.clips.idle, loop: true, onEnded: nil)
             }
             sleepWorkItem = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 90, execute: work)
@@ -1707,17 +1701,9 @@ final class PetController: NSObject, ObservableObject {
             }
             return
         }
-        let wasSleeping = sleepStarted
         sleepStarted = false
         cancelIdleLife()
-        if wasSleeping, let wake = def.clips.sleepWake, def.files[wake] != nil {
-            playClip(wake, loop: false) { [weak self] in
-                guard let self = self, let cur = self.lastState else { return }
-                self.petView.playMoodClip(cur.mood, def: def, force: true)
-                self.scheduleIdleLife(state: cur)
-            }
-            return
-        }
+        // 不再播放旧版低清「睡觉-起来」，醒来直接用新版点击动作或空闲动作衔接
         let pool = def.clicks.filter { def.files[$0] != nil }
         if let name = pool.randomElement() {
             playClip(name, loop: false) { [weak self] in
