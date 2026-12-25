@@ -1058,6 +1058,34 @@ final class ConfettiEmitter {
 
 // MARK: - 头顶台词气泡（动森风：暖米白纸团 + 左上豆形情绪名牌 + 圆润小尾巴）
 
+/// 台词文字单独一层：逐字显现时只重绘这块文字图层，纸面/投影/名牌不跟着重画
+private final class BubbleTextView: NSView {
+    var fullAttr: NSAttributedString = NSAttributedString()
+    var prefixLengths: [Int] = [0]
+    var plainCount: Int = 0
+    var revealedCount: Int = Int.max {
+        didSet { if oldValue != revealedCount { needsDisplay = true } }
+    }
+
+    override var isOpaque: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard fullAttr.length > 0 else { return }
+        let attr: NSAttributedString
+        if revealedCount < plainCount {
+            let n = max(0, min(revealedCount, prefixLengths.count - 1))
+            let len = prefixLengths[n]
+            attr = len > 0 ? fullAttr.attributedSubstring(from: NSRange(location: 0, length: len)) : NSAttributedString()
+        } else {
+            attr = fullAttr
+        }
+        if attr.length > 0 {
+            attr.draw(with: bounds, options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine], context: nil)
+        }
+    }
+}
+
 final class SpeechBubbleView: NSView {
     static let maxPanelW: CGFloat = 280
     static let minPanelW: CGFloat = 96
@@ -1088,21 +1116,26 @@ final class SpeechBubbleView: NSView {
     private var revealWork: DispatchWorkItem?
     private var revealToken = 0
 
-    // 逐字显现每帧只有已显现字数在变：纸面/投影/名牌背景与整句排版结果缓存复用，避免每帧重算
+    // 换台词 / 情绪 / 缩放 / 透明度 / 尺寸时重算一次整句排版；纸面只在那时重画一次
     private struct RenderCache {
         var key: String = ""
-        var plainCount: Int = 0
+        var panelRect: NSRect = .zero
         var textRect: NSRect = .zero
+        var plainCount: Int = 0
         var fullAttr: NSAttributedString = NSAttributedString()
         /// 每个可见字符（组合字符）结束处的 UTF-16 偏移，下标 0 为空前缀
         var prefixLengths: [Int] = [0]
-        var background: CGImage?
     }
     private var cache = RenderCache()
+    private let textView = BubbleTextView()
 
-    private var backingScale: CGFloat {
-        window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        textView.wantsLayer = true
+        addSubview(textView)
     }
+
+    required init?(coder: NSCoder) { fatalError() }
 
     override var isOpaque: Bool { false }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -1210,10 +1243,12 @@ final class SpeechBubbleView: NSView {
         let total = plainLine.count
         guard total > 0 else {
             revealedCount = 0
+            textView.revealedCount = 0
             needsDisplay = true
             return
         }
         revealedCount = 0
+        textView.revealedCount = 0
         needsDisplay = true
         scheduleReveal(token: token, delay: revealInterval(total: total))
     }
@@ -1224,7 +1259,7 @@ final class SpeechBubbleView: NSView {
         revealWork = nil
         if showAll {
             revealedCount = Int.max
-            needsDisplay = true
+            textView.revealedCount = Int.max
         }
     }
 
@@ -1241,7 +1276,8 @@ final class SpeechBubbleView: NSView {
                 return
             }
             self.revealedCount += 1
-            self.needsDisplay = true
+            // 只重绘文字图层，纸面与名牌保持原样
+            self.textView.revealedCount = self.revealedCount
             var extra = 0.0
             let plain = self.plainLine
             if let idx = plain.index(plain.startIndex, offsetBy: self.revealedCount - 1, limitedBy: plain.endIndex), idx < plain.endIndex {
@@ -1254,12 +1290,11 @@ final class SpeechBubbleView: NSView {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    /// 缓存键变化（换台词 / 情绪 / 缩放 / 透明度 / 尺寸 / 背屏倍率）时重算整句排版与纸面背景
+    /// 缓存键变化（换台词 / 情绪 / 缩放 / 透明度 / 尺寸）时重算一次整句排版并同步文字图层
     private func prepareCacheIfNeeded() {
         let s = uiScale
         let opacity = max(0, min(1, bubbleOpacity))
-        let backing = backingScale
-        let key = "\(line)|\(emotion.rawValue)|\(s)|\(opacity)|\(bounds.width)x\(bounds.height)|\(backing)"
+        let key = "\(line)|\(emotion.rawValue)|\(s)|\(opacity)|\(bounds.width)x\(bounds.height)"
         guard key != cache.key else { return }
         let marginX = Self.marginX * s
         let panelW = bounds.width - marginX * 2
@@ -1279,34 +1314,29 @@ final class SpeechBubbleView: NSView {
         }
         var next = RenderCache()
         next.key = key
-        next.plainCount = plainLine.count
+        next.panelRect = panelRect
         next.textRect = textRect
+        next.plainCount = plainLine.count
         next.fullAttr = fullAttr
         next.prefixLengths = ends
-        next.background = renderBackground(panelRect: panelRect, s: s, opacity: opacity, backing: backing)
         cache = next
+        textView.frame = textRect
+        textView.fullAttr = fullAttr
+        textView.prefixLengths = ends
+        textView.plainCount = next.plainCount
+        textView.revealedCount = revealedCount
+        textView.needsDisplay = true
     }
 
-    /// 把纸面、投影、渐变描边和情绪名牌一次性画进位图
-    private func renderBackground(panelRect: NSRect, s: CGFloat, opacity: CGFloat, backing: CGFloat) -> CGImage? {
-        let pxW = max(1, Int(ceil(bounds.width * backing)))
-        let pxH = max(1, Int(ceil(bounds.height * backing)))
-        guard let cs = CGColorSpace(name: CGColorSpace.sRGB),
-              let cg = CGContext(
-                data: nil, width: pxW, height: pxH, bitsPerComponent: 8, bytesPerRow: 0,
-                space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-              ) else { return nil }
-        cg.scaleBy(x: backing, y: backing)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: false)
-        defer { NSGraphicsContext.restoreGraphicsState() }
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return nil }
-
+    /// 纸面、投影、渐变描边和情绪名牌只在新台词/换状态时画一次，逐字显现不经过这里
+    private func drawChrome(ctx: CGContext, panelRect: NSRect, s: CGFloat, opacity: CGFloat) {
         let radius = 20 * s
         let midX = bounds.midX
         let creamTopA = Self.creamTop.withAlphaComponent(opacity)
         let creamBottomA = Self.creamBottom.withAlphaComponent(opacity)
         let lineA = Self.lineColor.withAlphaComponent(0.42 * opacity)
+
+        ctx.saveGState()
 
         // 纸团：圆角面板 + 圆润小尖尾；尾巴两条描边起点严格落在气泡底边上，接缝齐平无台阶
         let panelPath = NSBezierPath(roundedRect: panelRect, xRadius: radius, yRadius: radius)
@@ -1357,7 +1387,7 @@ final class SpeechBubbleView: NSView {
 
         // 左上豆形情绪名牌（借自动森角色名条：斜贴、白字白图标）
         drawBeanTag(ctx: ctx, panelRect: panelRect, s: s)
-        return cg.makeImage()
+        ctx.restoreGState()
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -1365,23 +1395,7 @@ final class SpeechBubbleView: NSView {
         let opacity = max(0, min(1, bubbleOpacity))
         guard opacity > 0.001 else { return }
         prepareCacheIfNeeded()
-        if let bg = cache.background {
-            ctx.saveGState()
-            ctx.draw(bg, in: bounds)
-            ctx.restoreGState()
-        }
-        // 台词文字：圆体粗字、暖棕、最多三行省略；逐字显现只裁剪富文本前缀，整句排版已缓存
-        let attr: NSAttributedString
-        if revealedCount < cache.plainCount {
-            let n = max(0, min(revealedCount, cache.prefixLengths.count - 1))
-            let len = cache.prefixLengths[n]
-            attr = len > 0 ? cache.fullAttr.attributedSubstring(from: NSRange(location: 0, length: len)) : NSAttributedString()
-        } else {
-            attr = cache.fullAttr
-        }
-        if attr.length > 0 {
-            attr.draw(with: cache.textRect, options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine], context: nil)
-        }
+        drawChrome(ctx: ctx, panelRect: cache.panelRect, s: uiScale, opacity: opacity)
     }
 
     private func drawBeanTag(ctx: CGContext, panelRect: NSRect, s: CGFloat) {
