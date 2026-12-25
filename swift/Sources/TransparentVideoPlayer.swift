@@ -9,6 +9,14 @@ import CoreVideo
 /// - 新版高清素材：不透明 HEVC 颜色层（420v）+ 独立灰度 alpha 层（420v），AVAssetReader 原生硬解后
 ///   由 Metal shader 直接做 YUV→RGB + alpha 合成，避开 HEVC-alpha 慢路径和 BGRA 软件转换；
 /// - 旧版素材：AVAssetReader 解 HEVC-alpha 输出 BGRA，同样经 Metal 直出 CAMetalLayer。
+private struct GlowUniforms {
+    var rect: SIMD4<Float>
+    var step: SIMD4<Float>
+    var color: SIMD4<Float>
+    var place: SIMD4<Float>
+    var ground: SIMD4<Float>
+}
+
 final class TransparentVideoPlayer: NSObject {
     /// 容器层：内部维护两块 CAMetalLayer 做双缓冲，切动画时新画面渲染完成后再原子替换，避免旧画面被新裁剪框拉伸抖动
     let layer: CALayer
@@ -56,6 +64,14 @@ final class TransparentVideoPlayer: NSObject {
     private var activeIndex: Int = -1
     private var renderIndex: Int = 0
     private var swapToken: Int = 0
+    private var revealPending: [Bool] = [false, false]
+    private var layerRects: [SIMD4<Float>] = [SIMD4<Float>(0, 0, 1, 1), SIMD4<Float>(0, 0, 1, 1)]
+    private var layerSteps: [SIMD2<Float>] = [SIMD2<Float>(0.06, 0.06), SIMD2<Float>(0.06, 0.06)]
+    private var layerPlaces: [SIMD4<Float>] = [SIMD4<Float>(0, 0, 1, 1), SIMD4<Float>(0, 0, 1, 1)]
+    private let glowLock = NSLock()
+    private var glowColor = SIMD4<Float>(0.48, 0.72, 1.0, 1.0)
+    private var glowStrength: Float = 0.0
+    private var glowRadiusPt: Float = 10.0
 
     override init() {
         // 双显卡 Intel Mac 上 MTLCreateSystemDefaultDevice() 会默认拿独显，唤醒独显耗电发热明显。
@@ -74,6 +90,11 @@ final class TransparentVideoPlayer: NSObject {
         #include <metal_stdlib>
         using namespace metal;
         struct VOut { float4 pos [[position]]; float2 uv; };
+        struct GlowU { float4 rect; float4 step; float4 color; float4 place; float4 ground; };
+        constant float2 kGlowDirs[8] = {
+            float2(1.0, 0.0), float2(-1.0, 0.0), float2(0.0, 1.0), float2(0.0, -1.0),
+            float2(0.7071, 0.7071), float2(-0.7071, 0.7071), float2(0.7071, -0.7071), float2(-0.7071, -0.7071)
+        };
         vertex VOut vmain(uint vid [[vertex_id]]) {
             float2 p[4] = { float2(-1.0, -1.0), float2(1.0, -1.0), float2(-1.0, 1.0), float2(1.0, 1.0) };
             float2 t[4] = { float2(0.0, 1.0), float2(1.0, 1.0), float2(0.0, 0.0), float2(1.0, 0.0) };
@@ -82,27 +103,112 @@ final class TransparentVideoPlayer: NSObject {
             o.uv = t[vid];
             return o;
         }
-        fragment float4 flegacy(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]]) {
-            constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
-            return tex.sample(s, in.uv);
+        constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
+        inline bool uvIn(float2 uv) {
+            return all(uv >= float2(0.0)) && all(uv <= float2(1.0));
+        }
+        inline float alphaLegacy(texture2d<float> tex, float2 uv) {
+            if (!uvIn(uv)) { return 0.0; }
+            return tex.sample(s, uv).a;
+        }
+        inline float alphaYUV(texture2d<float> texA, float2 uv) {
+            if (!uvIn(uv)) { return 0.0; }
+            return clamp((texA.sample(s, uv).r - 16.0 / 255.0) * (255.0 / 219.0), 0.0, 1.0);
+        }
+        inline float alphaStageLegacy(texture2d<float> tex, float2 stageUv, float4 place) {
+            float px = 0.5 + (stageUv.x - 0.5) / 1.2;
+            float py = stageUv.y / 1.2;
+            float2 cuv = float2((px - place.x) / place.z, 1.0 - (py - place.y) / place.w);
+            if (!uvIn(cuv)) { return 0.0; }
+            return tex.sample(s, cuv).a;
+        }
+        inline float alphaStageYUV(texture2d<float> texA, float2 stageUv, float4 place) {
+            float px = 0.5 + (stageUv.x - 0.5) / 1.2;
+            float py = stageUv.y / 1.2;
+            float2 cuv = float2((px - place.x) / place.z, 1.0 - (py - place.y) / place.w);
+            return alphaYUV(texA, cuv);
+        }
+        inline float glowLegacy(texture2d<float> tex, float2 uv, float2 step) {
+            float acc = 0.0;
+            for (int i = 0; i < 8; i++) {
+                float2 o = kGlowDirs[i] * step;
+                acc += alphaLegacy(tex, uv + o * 0.55);
+                acc += alphaLegacy(tex, uv + o);
+            }
+            return acc / 16.0;
+        }
+        inline float glowYUV(texture2d<float> texA, float2 uv, float2 step) {
+            float acc = 0.0;
+            for (int i = 0; i < 8; i++) {
+                float2 o = kGlowDirs[i] * step;
+                acc += alphaYUV(texA, uv + o * 0.55);
+                acc += alphaYUV(texA, uv + o);
+            }
+            return acc / 16.0;
+        }
+        inline float4 composeGlow(float4 base, float ga, GlowU u) {
+            float g = clamp(ga * u.step.z, 0.0, 1.0) * u.color.a;
+            float4 glow = float4(u.color.rgb * g, g);
+            float4 outc = base + glow * (1.0 - clamp(base.a, 0.0, 1.0));
+            outc.rgb = min(outc.rgb, 1.0);
+            return outc;
+        }
+        inline float groundAlpha(float2 uv, GlowU u, bool yuv, texture2d<float> tex, texture2d<float> texA) {
+            float2 p = u.place.xy + float2(uv.x * u.place.z, (1.0 - uv.y) * u.place.w);
+            float2 d = float2(0.5 + (p.x - 0.5) * 1.2, p.y * 1.2);
+            float2 q = (d - u.ground.xy) / u.ground.zw;
+            float r2 = dot(q, q);
+            if (r2 >= 1.0) { return 0.0; }
+            float mask = (1.0 - r2) * (1.0 - r2);
+            // 脚底贴地程度：在双脚区域采样 alpha，双脚合并成一个整体，跳起时自然变淡
+            float acc = 0.0;
+            for (int iy = -1; iy <= 1; iy++) {
+                for (int ix = -2; ix <= 2; ix++) {
+                    float2 sp = float2(u.ground.x + float(ix) * (9.0 / 344.0),
+                                       u.ground.y + float(iy) * (4.0 / 194.0));
+                    if (yuv) { acc += alphaStageYUV(texA, sp, u.place); }
+                    else { acc += alphaStageLegacy(tex, sp, u.place); }
+                }
+            }
+            float foot = acc / 15.0;
+            return clamp(mask * foot * 0.85, 0.0, 0.30);
+        }
+        fragment float4 flegacy(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]], constant GlowU &u [[buffer(0)]]) {
+            float2 uv = (in.uv - u.rect.xy) / u.rect.zw;
+            float4 base = uvIn(uv) ? tex.sample(s, uv) : float4(0.0);
+            float ga = 0.0;
+            if (u.step.z > 0.0) { ga = glowLegacy(tex, uv, u.step.xy); }
+            float4 outc = composeGlow(base, ga, u);
+            float gs = groundAlpha(uv, u, false, tex, tex);
+            float4 sh = float4(0.16 * gs, 0.12 * gs, 0.09 * gs, gs);
+            return sh + outc * (1.0 - sh.a);
         }
         fragment float4 fyuv(VOut in [[stage_in]],
                              texture2d<float> texY [[texture(0)]],
                              texture2d<float> texUV [[texture(1)]],
-                             texture2d<float> texA [[texture(2)]]) {
-            constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
-            float y = texY.sample(s, in.uv).r;
-            float2 cbcr = texUV.sample(s, in.uv).rg;
-            float yy = (y - 16.0 / 255.0) * (255.0 / 219.0);
-            float cb = (cbcr.x - 128.0 / 255.0) * (255.0 / 224.0);
-            float cr = (cbcr.y - 128.0 / 255.0) * (255.0 / 224.0);
-            float3 rgb;
-            rgb.r = yy + 1.5748 * cr;
-            rgb.g = yy - 0.1873 * cb - 0.4681 * cr;
-            rgb.b = yy + 1.8556 * cb;
-            float a = clamp((texA.sample(s, in.uv).r - 16.0 / 255.0) * (255.0 / 219.0), 0.0, 1.0);
-            rgb = clamp(rgb, 0.0, 1.0) * a;
-            return float4(rgb, a);
+                             texture2d<float> texA [[texture(2)]],
+                             constant GlowU &u [[buffer(0)]]) {
+            float2 uv = (in.uv - u.rect.xy) / u.rect.zw;
+            float4 base = float4(0.0);
+            if (uvIn(uv)) {
+                float y = texY.sample(s, uv).r;
+                float2 cbcr = texUV.sample(s, uv).rg;
+                float yy = (y - 16.0 / 255.0) * (255.0 / 219.0);
+                float cb = (cbcr.x - 128.0 / 255.0) * (255.0 / 224.0);
+                float cr = (cbcr.y - 128.0 / 255.0) * (255.0 / 224.0);
+                float3 rgb;
+                rgb.r = yy + 1.5748 * cr;
+                rgb.g = yy - 0.1873 * cb - 0.4681 * cr;
+                rgb.b = yy + 1.8556 * cb;
+                float a = clamp((texA.sample(s, uv).r - 16.0 / 255.0) * (255.0 / 219.0), 0.0, 1.0);
+                base = float4(clamp(rgb, 0.0, 1.0) * a, a);
+            }
+            float ga = 0.0;
+            if (u.step.z > 0.0) { ga = glowYUV(texA, uv, u.step.xy); }
+            float4 outc = composeGlow(base, ga, u);
+            float gs = groundAlpha(uv, u, true, texY, texA);
+            float4 sh = float4(0.16 * gs, 0.12 * gs, 0.09 * gs, gs);
+            return sh + outc * (1.0 - sh.a);
         }
         """
         let library = try! device.makeLibrary(source: src, options: nil)
@@ -169,10 +275,6 @@ final class TransparentVideoPlayer: NSObject {
     }
 
     private func scheduleTick(outputTime ts: CVTimeStamp) {
-        scheduleLock.lock()
-        if tickScheduled { scheduleLock.unlock(); return }
-        tickScheduled = true
-        scheduleLock.unlock()
         var target: Double
         if ts.hostTime != 0 {
             target = Double(ts.hostTime) / CVGetHostClockFrequency()
@@ -181,7 +283,28 @@ final class TransparentVideoPlayer: NSObject {
         } else {
             target = CACurrentMediaTime() + 0.008
         }
-        let lead = max(0, min(0.02, target - CACurrentMediaTime()))
+        let now = CACurrentMediaTime()
+        let lead = max(0, min(0.02, target - now))
+        // 视频只有 24fps，不必每个 vsync 都派发渲染任务：只有真有帧到点（或需要结束收尾）才调度
+        cond.lock()
+        var needed = false
+        if !paused && active && gen != 0 {
+            if !clockStarted {
+                needed = !frames.isEmpty
+            } else if pending != nil {
+                needed = true
+            } else if let f = frames.first {
+                needed = f.time <= (now - clockStart) + lead + 0.004
+            } else if !loopFlag && decodeDone {
+                needed = true
+            }
+        }
+        cond.unlock()
+        guard needed else { return }
+        scheduleLock.lock()
+        if tickScheduled { scheduleLock.unlock(); return }
+        tickScheduled = true
+        scheduleLock.unlock()
         renderQueue.async { [weak self] in
             autoreleasepool {
                 guard let self = self else { return }
@@ -206,12 +329,27 @@ final class TransparentVideoPlayer: NSObject {
         let c = normalizedCrop(crop)
         layerCrops[index] = c
         guard stageBounds.width > 0, stageBounds.height > 0 else { return }
+        // 画布四周扩出阴影/外发光留白，视频内容仍按原裁剪框贴在中间
+        let padX = (14.0 / 344.0) * stageBounds.width
+        let padY = (14.0 / 194.0) * stageBounds.height
+        let contentW = c.width * stageBounds.width
+        let contentH = c.height * stageBounds.height
         let frame = CGRect(
-            origin: CGPoint(x: stageBounds.minX + c.minX * stageBounds.width,
-                            y: stageBounds.minY + (1 - c.maxY) * stageBounds.height),
-            size: CGSize(width: c.width * stageBounds.width,
-                         height: c.height * stageBounds.height)
+            origin: CGPoint(x: stageBounds.minX + c.minX * stageBounds.width - padX,
+                            y: stageBounds.minY + (1 - c.maxY) * stageBounds.height - padY),
+            size: CGSize(width: contentW + padX * 2,
+                         height: contentH + padY * 2)
         )
+        let padFracX = Float(padX / frame.width)
+        let padFracY = Float(padY / frame.height)
+        layerRects[index] = SIMD4<Float>(padFracX, padFracY, 1 - 2 * padFracX, 1 - 2 * padFracY)
+        glowLock.lock()
+        let gr = glowRadiusPt
+        glowLock.unlock()
+        let stepX = gr / Float(max(1, contentW))
+        let stepY = gr / Float(max(1, contentH))
+        layerSteps[index] = SIMD2<Float>(stepX, stepY)
+        layerPlaces[index] = SIMD4<Float>(Float(c.minX), Float(1 - c.maxY), Float(c.width), Float(c.height))
         let l = metalLayers[index]
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -223,6 +361,19 @@ final class TransparentVideoPlayer: NSObject {
             l.drawableSize = CGSize(width: w, height: h)
         }
         CATransaction.commit()
+    }
+
+    /// 外发光参数：在 Metal 同一渲染通道里按 alpha 邻域采样生成，不再走 Core Animation 离屏阴影
+    func setGlow(color: NSColor, radius: CGFloat, opacity: Float) {
+        let c = color.usingColorSpace(.sRGB) ?? color
+        glowLock.lock()
+        glowColor = SIMD4<Float>(Float(c.redComponent), Float(c.greenComponent), Float(c.blueComponent), 1.0)
+        glowStrength = opacity * 2.0
+        glowRadiusPt = Float(radius * 1.2)
+        glowLock.unlock()
+        for i in 0..<min(layerCrops.count, 2) {
+            configureLayer(i, crop: layerCrops[i])
+        }
     }
 
     func updateContainerLayout(bounds: CGRect, scale: CGFloat) {
@@ -244,6 +395,9 @@ final class TransparentVideoPlayer: NSObject {
         let target = activeIndex < 0 ? 0 : (1 - activeIndex)
         configureLayer(target, crop: crop)
         metalLayers[target].isHidden = true
+        cond.lock()
+        revealPending[target] = true
+        cond.unlock()
         swapToken += 1
         cond.lock()
         gen += 1
@@ -543,6 +697,15 @@ final class TransparentVideoPlayer: NSObject {
         }
     }
 
+    private func notifyFrameDone(layerIndex: Int, gen g: Int) {
+        cond.lock()
+        let needReveal = revealPending[layerIndex] && gen == g && renderIndex == layerIndex && activeIndex != layerIndex
+        if needReveal { revealPending[layerIndex] = false }
+        cond.unlock()
+        guard needReveal else { return }
+        DispatchQueue.main.async { [weak self] in self?.revealIfReady(index: layerIndex, gen: g) }
+    }
+
     private func revealIfReady(index: Int, gen g: Int) {
         cond.lock()
         let ok = (gen == g && renderIndex == index && activeIndex != index)
@@ -582,6 +745,17 @@ final class TransparentVideoPlayer: NSObject {
         rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         guard let cb = commandQueue.makeCommandBuffer(),
               let enc = cb.makeRenderCommandEncoder(descriptor: rp) else { return false }
+        glowLock.lock()
+        let step = layerSteps[layerIndex]
+        var uniforms = GlowUniforms(
+            rect: layerRects[layerIndex],
+            step: SIMD4<Float>(step.x, step.y, glowStrength, 0),
+            color: glowColor,
+            place: layerPlaces[layerIndex],
+            ground: SIMD4<Float>(0.5, 26.0 / 194.0, 50.0 / 344.0, 12.0 / 194.0)
+        )
+        glowLock.unlock()
+        enc.setFragmentBytes(&uniforms, length: MemoryLayout<GlowUniforms>.stride, index: 0)
 
         if let aBuf = frame.alpha {
             guard let (cy, yTex) = planeTexture(cache, frame.color, plane: 0, format: .r8Unorm),
@@ -600,7 +774,7 @@ final class TransparentVideoPlayer: NSObject {
             let keep = (cy, cuv, ca, frame.color, aBuf)
             cb.addCompletedHandler { [weak self] _ in
                 withExtendedLifetime(keep) {}
-                DispatchQueue.main.async { self?.revealIfReady(index: layerIndex, gen: g) }
+                self?.notifyFrameDone(layerIndex: layerIndex, gen: g)
             }
             cb.commit()
             renderedFrames += 1
@@ -625,7 +799,7 @@ final class TransparentVideoPlayer: NSObject {
         let keep = (ctex, frame.color)
         cb.addCompletedHandler { [weak self] _ in
             withExtendedLifetime(keep) {}
-            DispatchQueue.main.async { self?.revealIfReady(index: layerIndex, gen: g) }
+            self?.notifyFrameDone(layerIndex: layerIndex, gen: g)
         }
         cb.commit()
         renderedFrames += 1

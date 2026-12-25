@@ -20,10 +20,12 @@ struct PetConfig: Codable {
     var skinId: String = "deepseek"
     var scale: Double = 1.0
     var bubbleOpacity: Double = 1.0
+    var glowIntensity: Double = 0.65
+    var glowRadius: Double = 8.0
     var idleSleepMinutes: Int = 5
 
     enum CodingKeys: String, CodingKey {
-        case connectionMode, opencodeUrl, opencodePassword, tokenHubUrl, petVisible, alwaysOnTop, pos, skinMode, skinId, scale, bubbleOpacity, idleSleepMinutes
+        case connectionMode, opencodeUrl, opencodePassword, tokenHubUrl, petVisible, alwaysOnTop, pos, skinMode, skinId, scale, bubbleOpacity, glowIntensity, glowRadius, idleSleepMinutes
     }
 
     init() {}
@@ -49,6 +51,8 @@ struct PetConfig: Codable {
         skinId = try c.decodeIfPresent(String.self, forKey: .skinId) ?? "deepseek"
         scale = try c.decodeIfPresent(Double.self, forKey: .scale) ?? 1.0
         bubbleOpacity = try c.decodeIfPresent(Double.self, forKey: .bubbleOpacity) ?? 1.0
+        glowIntensity = try c.decodeIfPresent(Double.self, forKey: .glowIntensity) ?? 0.65
+        glowRadius = try c.decodeIfPresent(Double.self, forKey: .glowRadius) ?? 8.0
         idleSleepMinutes = try c.decodeIfPresent(Int.self, forKey: .idleSleepMinutes) ?? 5
     }
 }
@@ -224,6 +228,8 @@ struct RuntimeState {
     var skinMode: String
     var scale: Double
     var bubbleOpacity: Double
+    var glowIntensity: Double = 0.65
+    var glowRadius: Double = 8.0
     var since: Double
     var error: String?
     var now: Double
@@ -247,6 +253,8 @@ struct SettingsSnapshot: Equatable {
     var effectiveSkinId: String = "deepseek"
     var scale: Double = 1.0
     var bubbleOpacity: Double = 1.0
+    var glowIntensity: Double = 0.65
+    var glowRadius: Double = 8.0
     var idleSleepMinutes: Int = 5
     var skins: [SkinOption] = []
     var activeModels: [ActiveModelInfo] = []

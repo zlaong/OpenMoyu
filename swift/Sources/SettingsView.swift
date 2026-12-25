@@ -754,6 +754,37 @@ struct SettingsView: View {
             }
         }
 
+        card(title: "轮廓光晕", note: snap.glowIntensity <= 0.01 ? "关闭" : "\(Int((snap.glowIntensity * 100).rounded()))%") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    Slider(value: Binding(
+                        get: { snap.glowIntensity },
+                        set: { app.setGlowIntensity($0) }
+                    ), in: 0...1, step: 0.05)
+                    .tint(green)
+                    Text(snap.glowIntensity <= 0.01 ? "关闭" : "\(Int((snap.glowIntensity * 100).rounded()))%")
+                        .font(.system(size: 13, weight: .heavy).monospacedDigit())
+                        .foregroundColor(greenDark)
+                        .frame(width: 48, alignment: .trailing)
+                }
+                HStack(spacing: 12) {
+                    Text("范围").font(.system(size: 11, weight: .bold)).foregroundColor(brown2)
+                    Slider(value: Binding(
+                        get: { snap.glowRadius },
+                        set: { app.setGlowRadius($0) }
+                    ), in: 2...24, step: 1)
+                    .tint(green)
+                    Text("\(Int(snap.glowRadius.rounded()))")
+                        .font(.system(size: 13, weight: .heavy).monospacedDigit())
+                        .foregroundColor(greenDark)
+                        .frame(width: 48, alignment: .trailing)
+                }
+                Text("光晕颜色跟随当前模型配色；强度拉到 0% 即关闭。")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(brown2)
+            }
+        }
+
         card(title: "空闲休眠", note: snap.idleSleepMinutes == 0 ? "关闭" : "\(snap.idleSleepMinutes) 分钟") {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {

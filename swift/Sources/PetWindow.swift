@@ -806,6 +806,7 @@ final class PetView: NSView {
     var pendingWorkingSince: Double = 0
     var workingClipStartedAt: Double = 0
     private var lastBubbleKey: String = ""
+    private var lastGlowKey: String = ""
     private var rotationTimer: Timer?
     private var lastPoolAction: [String: String] = [:]
 
@@ -905,9 +906,26 @@ final class PetView: NSView {
         return false
     }
 
+    private func applyGlow(skinId: String, intensity: Double, radius: Double) {
+        let id = skinId.isEmpty ? "deepseek" : skinId
+        let key = "\(id)|\(intensity)|\(radius)"
+        guard key != lastGlowKey else { return }
+        lastGlowKey = key
+        let rgb: (CGFloat, CGFloat, CGFloat)
+        switch id {
+        case "claude": rgb = (1.0, 0.66, 0.46)
+        case "gpt": rgb = (0.48, 0.90, 0.74)
+        case "gemini": rgb = (0.74, 0.60, 1.0)
+        default: rgb = (0.48, 0.72, 1.0)
+        }
+        let color = NSColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
+        videoPlayer.setGlow(color: color, radius: CGFloat(radius), opacity: Float(intensity))
+    }
+
     func apply(state st: RuntimeState, manifest: SkinManifest) {
         let moodChanged = st.mood != currentMood
         currentMood = st.mood
+        applyGlow(skinId: st.skinId, intensity: st.glowIntensity, radius: st.glowRadius)
         if abs(CGFloat(st.scale) - scale) > 0.001 {
             applyLayout(scale: CGFloat(st.scale))
             window?.setContentSize(NSSize(width: 416 * CGFloat(st.scale), height: 340 * CGFloat(st.scale)))

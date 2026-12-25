@@ -169,10 +169,12 @@ final class PetController: NSObject, ObservableObject {
     }
 
     // MARK: - 启动
-    func start() {
+    func start(launchedAtLogin: Bool = false) {
         loadManifest()
         loadConfig()
         effectiveSkinId = config.skinMode == "fixed" ? config.skinId : "deepseek"
+        // 登录自启时不露桌宠（视同休眠退场），等 OpenCode 有活跃消息时自动唤醒
+        if launchedAtLogin { autoHidden = true }
         createPetWindow()
         createStatusItem()
         installMouseMonitors()
@@ -1244,6 +1246,7 @@ final class PetController: NSObject, ObservableObject {
             mood: mood, count: actives.count, title: title, model: model, tool: tool, toolKey: toolKey, tasks: tasks,
             activeModels: activeModels, skinId: effectiveSkinId, skinMode: config.skinMode,
             scale: config.scale, bubbleOpacity: config.bubbleOpacity,
+            glowIntensity: config.glowIntensity, glowRadius: config.glowRadius,
             since: moodSince, error: offline ? (offlineError ?? "连接失败") : nil, now: now,
             waitLabel: wait?.label ?? "", waitDetail: wait?.detail ?? "", sessions: Array(sessions),
             waitingItems: waitingItems, progressSessions: progressSessions, notice: notice
@@ -1675,6 +1678,24 @@ final class PetController: NSObject, ObservableObject {
         publishState(force: true)
     }
 
+    func setGlowIntensity(_ value: Double) {
+        let v = min(1.0, max(0.0, value))
+        guard abs(v - config.glowIntensity) > 0.001 else { return }
+        config.glowIntensity = v
+        saveConfig()
+        publishState(force: true)
+        updateSettingsSnapshot()
+    }
+
+    func setGlowRadius(_ value: Double) {
+        let v = min(24.0, max(2.0, value))
+        guard abs(v - config.glowRadius) > 0.001 else { return }
+        config.glowRadius = v
+        saveConfig()
+        publishState(force: true)
+        updateSettingsSnapshot()
+    }
+
     func setIdleSleepMinutes(_ minutes: Int) {
         let v = min(120, max(0, minutes))
         guard v != config.idleSleepMinutes else { return }
@@ -1783,6 +1804,8 @@ final class PetController: NSObject, ObservableObject {
         snap.effectiveSkinId = effectiveSkinId
         snap.scale = config.scale
         snap.bubbleOpacity = config.bubbleOpacity
+        snap.glowIntensity = config.glowIntensity
+        snap.glowRadius = config.glowRadius
         snap.idleSleepMinutes = config.idleSleepMinutes
         snap.petVisible = config.petVisible && !autoHidden
         snap.alwaysOnTop = config.alwaysOnTop
@@ -1859,7 +1882,7 @@ final class PetController: NSObject, ObservableObject {
         petView.applyLayout(scale: CGFloat(config.scale))
         petWindow = panel
         NotificationCenter.default.addObserver(self, selector: #selector(petWindowOcclusionChanged(_:)), name: NSWindow.didChangeOcclusionStateNotification, object: panel)
-        if config.petVisible {
+        if config.petVisible && !autoHidden {
             panel.orderFrontRegardless()
         }
     }
@@ -1972,7 +1995,7 @@ final class PetController: NSObject, ObservableObject {
 
     private func installMenuPanelContent(_ panel: MenuPanelWindow) {
         let hosting = NSHostingView(rootView: MenuPanelView(app: self))
-        hosting.frame = NSRect(x: 0, y: 0, width: 396, height: 480)
+        hosting.frame = NSRect(x: 0, y: 0, width: 420, height: 480)
         hosting.autoresizingMask = [.width, .height]
         panel.contentView = hosting
     }
@@ -1982,7 +2005,7 @@ final class PetController: NSObject, ObservableObject {
             if p.contentView == nil { installMenuPanelContent(p) }
             return p
         }
-        let panel = MenuPanelWindow(contentRect: NSRect(x: 0, y: 0, width: 396, height: 480), styleMask: [.borderless], backing: .buffered, defer: false)
+        let panel = MenuPanelWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 480), styleMask: [.borderless], backing: .buffered, defer: false)
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
@@ -2003,9 +2026,9 @@ final class PetController: NSObject, ObservableObject {
         let maxH = max(160, (screen?.visibleFrame.height ?? 900) - 8)
         let target = max(150, min(height.rounded(), maxH))
         let cur = panel.frame
-        guard abs(cur.size.height - target) > 0.5 || abs(cur.size.width - 396) > 0.5 else { return }
+        guard abs(cur.size.height - target) > 0.5 || abs(cur.size.width - 420) > 0.5 else { return }
         var frame = cur
-        frame.size = NSSize(width: 396, height: target)
+        frame.size = NSSize(width: 420, height: target)
         frame.origin.y = cur.maxY - target
         panel.setFrame(frame, display: true)
         positionMenuPanel(panel)
@@ -2093,7 +2116,7 @@ final class PetController: NSObject, ObservableObject {
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let size = panel.frame.size
         var x = btnScreen.midX - size.width / 2
-        var y = btnScreen.minY - size.height - 4
+        var y = btnScreen.minY - size.height + 4
         x = max(visible.minX + 6, min(x, visible.maxX - size.width - 6))
         y = max(visible.minY + 6, y)
         panel.setFrameOrigin(NSPoint(x: x, y: y))

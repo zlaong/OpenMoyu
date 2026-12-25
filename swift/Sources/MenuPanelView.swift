@@ -300,14 +300,14 @@ struct MenuPanelView: View {
                     Color.clear.preference(key: PanelHeightKey.self, value: geo.size.height)
                 }
             )
-            .padding(.horizontal, 8)
-            .padding(.top, 12)
-            .padding(.bottom, 10)
-            .frame(width: 396, alignment: .top)
+            .padding(.horizontal, 20)
+            .padding(.top, 20)
+            .padding(.bottom, 30)
+            .frame(width: 420, alignment: .top)
             .fixedSize(horizontal: false, vertical: true)
             .preferredColorScheme(.light)
             .onPreferenceChange(PanelHeightKey.self) { height in
-                app.updateMenuPanelHeight(height + 22)
+                app.updateMenuPanelHeight(height + 50)
             }
     }
 
