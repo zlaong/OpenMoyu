@@ -147,7 +147,7 @@ final class FootStatusPlateView: NSView {
     private let iconLayer = CALayer()
     private var chipLayers: [CALayer] = []
     private var iconCache: [String: CGImage] = [:]
-    private var chipCache: [String: (CGImage, CGSize)] = [:]
+    private var glyphCache: [String: (CGImage, CGSize)] = [:]
 
     /// 干活中且有子任务 → 显示多枚子任务；其余情况只显示单个状态词
     private var showsItems: Bool { currentMood == .working && !items.isEmpty }
@@ -291,26 +291,18 @@ final class FootStatusPlateView: NSView {
         CATransaction.commit()
     }
 
-    /// 把一枚子任务（图标 + 文字，或 +N）画成小位图，按芯片层复用
-    private func chipImage(for item: PlateItem) -> (CGImage, CGSize)? {
-        let s = uiScale
+    /// 把单个字（或符号）画成小位图，按层缓存；每个字一层才能做出从左到右的波浪弹跳
+    private func glyphImage(_ text: String, font: NSFont, color: NSColor) -> (CGImage, CGSize)? {
         let backing = iconBacking
-        let key = "\(item.icon)|\(item.label)|\(item.stack)|\(item.more)|\(s)|\(backing)"
-        if let cached = chipCache[key] { return cached }
-
-        let isMore = item.more > 0
-        let color = MoodVisual.of(.working).color
-        let textColor = isMore ? hudColor(0x8f7560) : hudColor(0x6b5140)
-        let font = isMore ? moreFont(s) : chipFont(s)
-        let text = item.text as NSString
-        let th = ceil(text.size(withAttributes: [.font: font]).height)
-        let lineH = ceil(font.ascender - font.descender + font.leading)
-        let imgH = max(lineH, ceil(Self.iconSize * s))
-        let textW = textWidth(item.text, font)
-        let iconW = isMore ? 0 : (Self.iconSize + Self.chipIconGap) * s
-        let w = ceil(iconW + textW)
-        let pxW = max(1, Int((w * backing).rounded(.up)))
-        let pxH = max(1, Int((imgH * backing).rounded(.up)))
+        let key = "\(text)|\(font.fontName)|\(font.pointSize)|\(color.description)|\(backing)"
+        if let cached = glyphCache[key] { return cached }
+        let w = textWidth(text, font)
+        let h = ceil((text as NSString).size(withAttributes: [.font: font]).height)
+        let pad: CGFloat = 1
+        let ptsW = ceil((w + pad * 2) * backing) / backing
+        let ptsH = ceil((h + pad * 2) * backing) / backing
+        let pxW = max(1, Int((ptsW * backing).rounded()))
+        let pxH = max(1, Int((ptsH * backing).rounded()))
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let cg = CGContext(data: nil, width: pxW, height: pxH, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
         else { return nil }
@@ -319,19 +311,16 @@ final class FootStatusPlateView: NSView {
         let ns = NSGraphicsContext(cgContext: cg, flipped: false)
         let old = NSGraphicsContext.current
         NSGraphicsContext.current = ns
-        if !isMore {
-            let iconRect = NSRect(x: 0, y: (imgH - Self.iconSize * s) / 2, width: Self.iconSize * s, height: Self.iconSize * s)
-            PixelIcons.draw(item.icon, in: iconRect, color: color)
-        }
-        text.draw(at: NSPoint(x: iconW, y: (imgH - th) / 2), withAttributes: [.font: font, .foregroundColor: textColor])
+        (text as NSString).draw(at: NSPoint(x: pad, y: pad), withAttributes: [.font: font, .foregroundColor: color])
         NSGraphicsContext.current = old
         guard let img = cg.makeImage() else { return nil }
-        let res = (img, CGSize(width: w, height: imgH))
-        if chipCache.count > 80 { chipCache.removeAll() }
-        chipCache[key] = res
+        let res = (img, CGSize(width: ptsW, height: ptsH))
+        if glyphCache.count > 400 { glyphCache.removeAll() }
+        glyphCache[key] = res
         return res
     }
 
+    /// 照搬旧版头顶气泡的波浪：图标和每一个字各占一层，从左到右依次晚 0.08s 弹起 3px
     private func rebuildChipLayers() {
         chipLayers.forEach { $0.removeFromSuperlayer() }
         chipLayers.removeAll()
@@ -340,24 +329,28 @@ final class FootStatusPlateView: NSView {
         let centerY = (Self.shadowDY + Self.plateH / 2) * s
         var x = (Self.borderW + Self.padLeft) * s
         let now = CACurrentMediaTime()
-        for (i, item) in items.enumerated() {
-            guard let (img, size) = chipImage(for: item) else { continue }
+        let chipColor = MoodVisual.of(.working).color
+        let textColor = hudColor(0x6b5140)
+        let moreColor = hudColor(0x8f7560)
+        var waveIndex = 0
+
+        func addWaveLayer(_ img: CGImage, _ size: CGSize, centerX: CGFloat) {
             let l = CALayer()
             l.bounds = CGRect(origin: .zero, size: size)
-            l.position = CGPoint(x: x + size.width / 2, y: centerY)
+            l.position = CGPoint(x: centerX, y: centerY)
             l.contents = img
             l.contentsScale = iconBacking
             l.contentsGravity = .resize
             l.isOpaque = false
             host.addSublayer(l)
             chipLayers.append(l)
-            // 旧版子任务波浪弹跳：1.2s 一周期、每枚晚 0.08s，前 30% 升起 3px、再用 30% 落回
+
             let wave = CAKeyframeAnimation(keyPath: "transform.translation.y")
             let lift = 3 * s
-            wave.values = [0, lift, 0, 0]
+            wave.values = [NSNumber(value: 0.0), NSNumber(value: Double(lift)), NSNumber(value: 0.0), NSNumber(value: 0.0)]
             wave.keyTimes = [0, 0.3, 0.6, 1]
             wave.duration = 1.2
-            wave.beginTime = now + Double(i) * 0.08
+            wave.beginTime = now + Double(waveIndex) * 0.08
             wave.repeatCount = .infinity
             wave.timingFunctions = [
                 CAMediaTimingFunction(name: .easeInEaseOut),
@@ -367,7 +360,35 @@ final class FootStatusPlateView: NSView {
             wave.fillMode = .both
             wave.isRemovedOnCompletion = false
             l.add(wave, forKey: "wave")
-            x += size.width + Self.chipGap * s
+            waveIndex += 1
+        }
+
+        for (i, item) in items.enumerated() {
+            if i > 0 { x += Self.chipGap * s }
+            if item.more > 0 {
+                let font = moreFont(s)
+                for ch in item.text {
+                    let g = String(ch)
+                    guard let (img, size) = glyphImage(g, font: font, color: moreColor) else { continue }
+                    let w = textWidth(g, font)
+                    addWaveLayer(img, size, centerX: x + w / 2)
+                    x += w
+                }
+                continue
+            }
+            let iconSide = Self.iconSize * s
+            if let img = PixelIcons.cgImage(name: item.icon, size: iconSide, color: chipColor, backing: iconBacking) {
+                addWaveLayer(img, CGSize(width: iconSide, height: iconSide), centerX: x + iconSide / 2)
+            }
+            x += (Self.iconSize + Self.chipIconGap) * s
+            let font = chipFont(s)
+            for ch in item.text {
+                let g = String(ch)
+                guard let (img, size) = glyphImage(g, font: font, color: textColor) else { continue }
+                let w = textWidth(g, font)
+                addWaveLayer(img, size, centerX: x + w / 2)
+                x += w
+            }
         }
     }
 
