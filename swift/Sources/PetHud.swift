@@ -1088,6 +1088,22 @@ final class SpeechBubbleView: NSView {
     private var revealWork: DispatchWorkItem?
     private var revealToken = 0
 
+    // 逐字显现每帧只有已显现字数在变：纸面/投影/名牌背景与整句排版结果缓存复用，避免每帧重算
+    private struct RenderCache {
+        var key: String = ""
+        var plainCount: Int = 0
+        var textRect: NSRect = .zero
+        var fullAttr: NSAttributedString = NSAttributedString()
+        /// 每个可见字符（组合字符）结束处的 UTF-16 偏移，下标 0 为空前缀
+        var prefixLengths: [Int] = [0]
+        var background: CGImage?
+    }
+    private var cache = RenderCache()
+
+    private var backingScale: CGFloat {
+        window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+    }
+
     override var isOpaque: Bool { false }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -1238,42 +1254,59 @@ final class SpeechBubbleView: NSView {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    /// 按可见字符数裁剪富文本前缀（保留 [[重点]] 的着色）
-    private func attributedPrefix(_ attr: NSAttributedString, characters n: Int) -> NSAttributedString {
-        let total = plainLine.count
-        guard n < total else { return attr }
-        guard n > 0 else { return NSAttributedString() }
-        let ns = attr.string as NSString
-        var end = 0
-        var seen = 0
-        ns.enumerateSubstrings(in: NSRange(location: 0, length: ns.length), options: .byComposedCharacterSequences) { _, range, _, stop in
-            if seen >= n {
-                stop.pointee = true
-                return
-            }
-            end = range.location + range.length
-            seen += 1
-        }
-        return attr.attributedSubstring(from: NSRange(location: 0, length: end))
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        guard visible, !line.isEmpty, bounds.width > 1, let ctx = NSGraphicsContext.current?.cgContext else { return }
+    /// 缓存键变化（换台词 / 情绪 / 缩放 / 透明度 / 尺寸 / 背屏倍率）时重算整句排版与纸面背景
+    private func prepareCacheIfNeeded() {
         let s = uiScale
         let opacity = max(0, min(1, bubbleOpacity))
-        guard opacity > 0.001 else { return }
+        let backing = backingScale
+        let key = "\(line)|\(emotion.rawValue)|\(s)|\(opacity)|\(bounds.width)x\(bounds.height)|\(backing)"
+        guard key != cache.key else { return }
         let marginX = Self.marginX * s
-        let tailH = Self.tailH * s
         let panelW = bounds.width - marginX * 2
         let panelH = measuredPanelHeight(panelW: panelW, scale: s)
-        let panelRect = NSRect(x: marginX, y: tailH, width: panelW, height: panelH)
+        let panelRect = NSRect(x: marginX, y: Self.tailH * s, width: panelW, height: panelH)
+        let textRect = NSRect(
+            x: panelRect.minX + Self.padLeft * s,
+            y: panelRect.minY + Self.padBottom * s,
+            width: panelRect.width - (Self.padLeft + Self.padRight) * s,
+            height: panelRect.height - Self.padTop * s - Self.padBottom * s
+        )
+        let fullAttr = styledText(scale: s)
+        var ends: [Int] = [0]
+        let ns = fullAttr.string as NSString
+        ns.enumerateSubstrings(in: NSRange(location: 0, length: ns.length), options: .byComposedCharacterSequences) { _, range, _, _ in
+            ends.append(range.location + range.length)
+        }
+        var next = RenderCache()
+        next.key = key
+        next.plainCount = plainLine.count
+        next.textRect = textRect
+        next.fullAttr = fullAttr
+        next.prefixLengths = ends
+        next.background = renderBackground(panelRect: panelRect, s: s, opacity: opacity, backing: backing)
+        cache = next
+    }
+
+    /// 把纸面、投影、渐变描边和情绪名牌一次性画进位图
+    private func renderBackground(panelRect: NSRect, s: CGFloat, opacity: CGFloat, backing: CGFloat) -> CGImage? {
+        let pxW = max(1, Int(ceil(bounds.width * backing)))
+        let pxH = max(1, Int(ceil(bounds.height * backing)))
+        guard let cs = CGColorSpace(name: CGColorSpace.sRGB),
+              let cg = CGContext(
+                data: nil, width: pxW, height: pxH, bitsPerComponent: 8, bytesPerRow: 0,
+                space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return nil }
+        cg.scaleBy(x: backing, y: backing)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: false)
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return nil }
+
         let radius = 20 * s
         let midX = bounds.midX
         let creamTopA = Self.creamTop.withAlphaComponent(opacity)
         let creamBottomA = Self.creamBottom.withAlphaComponent(opacity)
         let lineA = Self.lineColor.withAlphaComponent(0.42 * opacity)
-
-        ctx.saveGState()
 
         // 纸团：圆角面板 + 圆润小尖尾；尾巴两条描边起点严格落在气泡底边上，接缝齐平无台阶
         let panelPath = NSBezierPath(roundedRect: panelRect, xRadius: radius, yRadius: radius)
@@ -1324,19 +1357,31 @@ final class SpeechBubbleView: NSView {
 
         // 左上豆形情绪名牌（借自动森角色名条：斜贴、白字白图标）
         drawBeanTag(ctx: ctx, panelRect: panelRect, s: s)
+        return cg.makeImage()
+    }
 
-        // 台词文字：圆体粗字、暖棕、最多三行省略
-        let textRect = NSRect(
-            x: panelRect.minX + Self.padLeft * s,
-            y: panelRect.minY + Self.padBottom * s,
-            width: panelRect.width - (Self.padLeft + Self.padRight) * s,
-            height: panelRect.height - Self.padTop * s - Self.padBottom * s
-        )
-        let fullAttr = styledText(scale: s)
-        let attr = revealedCount < plainLine.count ? attributedPrefix(fullAttr, characters: revealedCount) : fullAttr
-        attr.draw(with: textRect, options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine], context: nil)
-
-        ctx.restoreGState()
+    override func draw(_ dirtyRect: NSRect) {
+        guard visible, !line.isEmpty, bounds.width > 1, let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let opacity = max(0, min(1, bubbleOpacity))
+        guard opacity > 0.001 else { return }
+        prepareCacheIfNeeded()
+        if let bg = cache.background {
+            ctx.saveGState()
+            ctx.draw(bg, in: bounds)
+            ctx.restoreGState()
+        }
+        // 台词文字：圆体粗字、暖棕、最多三行省略；逐字显现只裁剪富文本前缀，整句排版已缓存
+        let attr: NSAttributedString
+        if revealedCount < cache.plainCount {
+            let n = max(0, min(revealedCount, cache.prefixLengths.count - 1))
+            let len = cache.prefixLengths[n]
+            attr = len > 0 ? cache.fullAttr.attributedSubstring(from: NSRange(location: 0, length: len)) : NSAttributedString()
+        } else {
+            attr = cache.fullAttr
+        }
+        if attr.length > 0 {
+            attr.draw(with: cache.textRect, options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine], context: nil)
+        }
     }
 
     private func drawBeanTag(ctx: CGContext, panelRect: NSRect, s: CGFloat) {
