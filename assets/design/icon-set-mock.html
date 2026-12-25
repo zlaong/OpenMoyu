@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  :root {
+    --brown: #6b5440;
+    --brown2: #8f7560;
+    --cream1: #fffef8;
+    --cream2: #fbf4e4;
+    --shadow: rgba(94, 70, 44, 0.20);
+    --line: rgba(184, 155, 122, 0.42);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    width: 1240px;
+    min-height: 1310px;
+    font-family: "SF Pro Rounded", -apple-system, "PingFang SC", "Hiragino Sans GB", sans-serif;
+    color: var(--brown);
+    background:
+      radial-gradient(1200px 500px at 18% -10%, #fff8ec 0%, rgba(255,248,236,0) 60%),
+      linear-gradient(145deg, #e9f3ec 0%, #f6efe2 55%, #eef4e7 100%);
+    padding: 40px 54px 34px;
+    position: relative;
+  }
+  body::before {
+    content: ""; position: absolute; inset: 0;
+    background-image: radial-gradient(rgba(170,150,120,.14) 1px, transparent 1.2px);
+    background-size: 14px 14px; pointer-events: none;
+  }
+  h1 { font-size: 25px; margin: 0 0 6px; letter-spacing: .5px; font-weight: 800; position: relative; z-index: 1; }
+  .sub { font-size: 13.5px; color: var(--brown2); margin-bottom: 22px; line-height: 1.6; max-width: 1080px; position: relative; z-index: 1; }
+  .section-title {
+    font-size: 14px; font-weight: 800; margin: 24px 0 12px; display: flex; align-items: center; gap: 8px;
+    position: relative; z-index: 1;
+  }
+  .section-title i { width: 9px; height: 9px; border-radius: 50%; background: #7ac7e0; display: inline-block; }
+  /* ---------- 图标网格 ---------- */
+  .grid {
+    display: grid; grid-template-columns: repeat(6, 1fr); gap: 14px;
+    position: relative; z-index: 1;
+  }
+  .icon-card {
+    background: linear-gradient(180deg, #fffef8, #fbf4e4);
+    border: 1px solid rgba(184,155,122,.42);
+    border-radius: 18px;
+    box-shadow: inset 0 1.5px 0 rgba(255,255,255,.9), 0 5px 14px rgba(94,70,44,.13);
+    padding: 16px 14px 12px;
+    display: flex; flex-direction: column; align-items: center; gap: 7px;
+  }
+  .icon-card .big {
+    width: 46px; height: 46px; border-radius: 15px;
+    display: flex; align-items: center; justify-content: center;
+    background: #e0f4fc; color: #2c7fa3;
+  }
+  .icon-card .big svg { width: 30px; height: 30px; }
+  .icon-card .name { font-size: 12.5px; font-weight: 800; color: var(--brown); }
+  .icon-card .key { font-size: 10.5px; color: var(--brown2); font-weight: 700; letter-spacing: .2px; }
+  .icon-card.alt .big { background: #ede7fa; color: #7459b4; }
+  .icon-card.alt2 .big { background: #fff0c2; color: #96700f; }
+  /* ---------- 场景预览 ---------- */
+  .contexts { display: flex; gap: 22px; position: relative; z-index: 1; }
+  .ctx {
+    flex: 1;
+    background: rgba(255,253,247,.45);
+    border: 2px dashed rgba(143,117,96,.26);
+    border-radius: 24px;
+    padding: 16px 16px 20px;
+  }
+  .ctx h3 { margin: 0 0 14px; font-size: 12.5px; font-weight: 800; color: var(--brown2); }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .row + .row { margin-top: 14px; }
+  /* 豆形名牌 */
+  .bean {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 5px 11px 5px 8px;
+    border-radius: 999px 999px 999px 6px;
+    color: #fff;
+    font-size: 11px; font-weight: 900; letter-spacing: .4px;
+    transform: rotate(-4deg);
+    box-shadow: 0 2px 0 rgba(94,70,44,.15);
+    margin: 4px 6px 4px 2px;
+  }
+  .bean svg { width: 11px; height: 11px; }
+  .bean.normal { background: #6bb5d8; }
+  .bean.proud { background: #9b86e0; }
+  .bean.complain { background: #e57f97; }
+  .bean.worry { background: #dfa63a; }
+  .bean.comfort { background: #5cbb8c; }
+  /* 胶囊 */
+  .capsule {
+    display: inline-flex; align-items: center; gap: 6px;
+    height: 28px;
+    padding: 0 14px 0 4px;
+    background: linear-gradient(180deg, var(--cream1), var(--cream2));
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    box-shadow: inset 0 1.5px 0 rgba(255,255,255,.9), 0 5px 12px var(--shadow);
+    font-size: 13.5px; font-weight: 800;
+  }
+  .capsule .badge {
+    width: 20px; height: 20px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .capsule .badge svg { width: 12px; height: 12px; }
+  .capsule.multi { padding: 0 15px; gap: 0; font-size: 13px; }
+  .capsule .chip { display: inline-flex; align-items: center; gap: 4px; color: var(--brown); margin-right: 12px; }
+  .capsule .chip:last-child { margin-right: 0; }
+  .capsule .chip svg { width: 13px; height: 13px; color: #2c7fa3; }
+  .capsule .chip.more { color: var(--brown2); font-size: 12.5px; }
+  .capsule .sep { width: 1.5px; height: 14px; background: rgba(143,117,96,.25); border-radius: 2px; margin-right: 12px; }
+  /* 真实尺寸预览 */
+  .actual {
+    background: rgba(255,253,247,.72);
+    border-radius: 16px;
+    padding: 14px 18px;
+    display: flex; gap: 26px; align-items: center;
+    position: relative; z-index: 1;
+    font-size: 12px; color: var(--brown2); font-weight: 700;
+  }
+  .actual .set { display: flex; gap: 10px; align-items: center; }
+  .actual .mini { display: inline-flex; align-items: center; justify-content: center; }
+  .actual .mini svg { width: 13px; height: 13px; }
+  .actual .mini.badge { width: 20px; height: 20px; border-radius: 50%; }
+  .actual .mini.white { color: #fff; }
+  .note {
+    margin-top: 16px; font-size: 12.5px; color: var(--brown2); position: relative; z-index: 1;
+    display: flex; gap: 12px; flex-wrap: wrap;
+  }
+  .note span { background: rgba(255,253,247,.76); padding: 8px 13px; border-radius: 12px; }
+  .note b { color: var(--brown); }
+</style>
+</head>
+<body>
+  <!-- SVG 图标定义：24×24 圆头粗线 + 轻微手绘弧度，单色模板（currentColor） -->
+  <svg width="0" height="0" style="position:absolute">
+    <defs>
+      <symbol id="ic-terminal" viewBox="0 0 24 24">
+        <g fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4.6 6.6 Q7.3 9.0 9.9 11.4 Q7.5 13.6 4.9 16.1"/>
+          <path d="M12.6 16.4 Q15.8 16.0 19.2 16.3" stroke-width="2.8"/>
+        </g>
+      </symbol>
+      <symbol id="ic-pencil" viewBox="0 0 24 24">
+        <g fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4.7 19.0 Q5.1 17.1 5.7 14.7 L15.7 5.0 C16.6 4.2 17.9 4.3 18.6 5.2 C19.2 6.0 19.2 7.2 18.4 7.9 L9.1 17.5 Q6.8 18.1 4.7 19.0 Z"/>
+          <path d="M14.0 6.8 Q15.5 8.2 17.1 9.9"/>
+        </g>
+      </symbol>
+      <symbol id="ic-search" viewBox="0 0 24 24">
+        <g fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M15.4 10.5 C15.5 13.4 13.2 15.7 10.4 15.7 C7.5 15.7 5.2 13.4 5.2 10.5 C5.2 7.6 7.5 5.4 10.4 5.4 C13.3 5.3 15.4 7.5 15.4 10.5 Z"/>
+          <path d="M14.5 14.6 Q16.7 16.7 19.1 19.2"/>
+        </g>
+      </symbol>
+      <symbol id="ic-doc" viewBox="0 0 24 24">
+        <g fill="none" stroke="currentColor" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M6.5 3.9 Q10.5 4.2 14.6 3.9 L18.1 7.4 L18.0 19.4 Q12.2 19.7 6.3 19.3 Q5.9 12.0 6.5 3.9 Z"/>
+          <path d="M14.4 4.1 Q14.6 5.9 14.5 7.6 L17.9 7.7"/>
+          <path d="M9.2 12.2 Q11.6 12.5 14.1 12.1"/>
+          <path d="M9.2 15.4 Q11.2 15.7 13.4 15.3"/>
+        </g>
+      </symbol>
+      <symbol id="ic-check" viewBox="0 0 24 24">
+        <g fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4.8 12.7 Q7.0 14.3 9.2 17.4 Q12.8 11.6 19.2 6.3"/>
+        </g>
+      </symbol>
+      <symbol id="ic-bang" viewBox="0 0 24 24">
+        <g fill="none" stroke="currentColor" stroke-width="3.0" stroke-linecap="round">
+          <path d="M12.2 4.4 Q13.1 8.7 12.0 13.3"/>
+        </g>
+        <circle cx="12.0" cy="17.7" r="1.65" fill="currentColor"/>
+      </symbol>
+      <symbol id="ic-cross" viewBox="0 0 24 24">
+        <g fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round">
+          <path d="M6.1 6.4 Q11.9 11.7 18.0 17.9"/>
+          <path d="M18.1 5.9 Q11.9 12.2 5.9 17.9"/>
+        </g>
+      </symbol>
+      <symbol id="ic-dots" viewBox="0 0 24 24">
+        <circle cx="6.2" cy="12.1" r="1.75" fill="currentColor"/>
+        <circle cx="12.0" cy="11.9" r="1.85" fill="currentColor"/>
+        <circle cx="17.9" cy="12.2" r="1.7" fill="currentColor"/>
+      </symbol>
+      <symbol id="ic-gear" viewBox="0 0 24 24">
+        <g fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M10.2 3.7 Q11.9 4.1 13.7 4.2 L14.6 6.3 Q15.5 6.5 16.3 6.9 L18.3 6.1 Q19.4 7.4 20.2 9.0 L18.9 10.7 Q19.0 11.7 18.9 12.7 L20.4 14.3 Q19.6 15.9 18.5 17.1 L16.5 16.4 Q15.7 17.0 14.8 17.3 L14.0 19.3 Q12.1 19.6 10.3 19.2 L9.4 17.1 Q8.5 16.9 7.7 16.5 L5.7 17.3 Q4.6 16.0 3.8 14.4 L5.1 12.7 Q5.0 11.7 5.1 10.7 L3.6 9.1 Q4.4 7.5 5.5 6.3 L7.5 7.0 Q8.3 6.4 9.2 6.1 L10.2 3.7 Z"/>
+          <circle cx="12.0" cy="11.5" r="2.9"/>
+        </g>
+      </symbol>
+      <symbol id="ic-bulb" viewBox="0 0 24 24">
+        <g fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12.0 3.8 C8.8 3.9 6.6 6.2 6.7 9.0 C6.8 11.0 8.0 12.3 9.2 13.6 C9.6 14.1 9.8 14.7 9.9 15.3 L14.1 15.3 C14.2 14.5 14.6 13.8 15.2 13.2 C16.4 11.9 17.4 10.7 17.3 8.8 C17.1 6.0 15.1 3.7 12.0 3.8 Z"/>
+          <path d="M10.3 18.2 Q12.0 18.7 13.7 18.1"/>
+        </g>
+      </symbol>
+      <symbol id="ic-wrench" viewBox="0 0 24 24">
+        <g fill="none" stroke="currentColor" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M14.9 3.9 C12.7 4.0 11.1 5.6 11.0 7.7 C11.0 8.6 11.3 9.4 11.8 10.1 L5.1 16.7 C4.2 17.6 4.2 19.0 5.1 19.9 C6.0 20.8 7.4 20.8 8.3 19.9 L14.9 13.3 C15.6 13.7 16.4 13.9 17.2 13.9 C19.3 13.9 21.1 12.1 21.2 10.0 L19.2 11.7 L17.1 11.3 L16.7 9.2 L18.4 7.2 C17.6 5.3 16.3 4.0 14.9 3.9 Z"/>
+        </g>
+      </symbol>
+      <symbol id="ic-flag" viewBox="0 0 24 24">
+        <g fill="none" stroke="currentColor" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M6.5 20.2 Q6.2 12.0 6.4 4.2"/>
+          <path d="M6.8 5.2 C9.6 3.8 11.8 6.4 14.8 5.2 C16.3 4.6 17.5 4.5 18.6 5.0 L18.3 11.8 C16.8 11.1 15.4 11.2 13.9 11.8 C11.2 12.8 9.2 10.4 6.8 11.4 Z"/>
+        </g>
+      </symbol>
+      <symbol id="ic-globe" viewBox="0 0 24 24">
+        <g fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M20.2 12.2 C20.2 16.7 16.6 20.3 12.1 20.3 C7.6 20.3 3.9 16.7 3.9 12.2 C3.9 7.7 7.6 4.1 12.1 4.0 C16.6 3.9 20.2 7.6 20.2 12.2 Z"/>
+          <path d="M4.2 12.1 Q12.0 11.4 20.0 12.0"/>
+          <path d="M12.0 3.9 C8.7 7.2 8.7 17.0 12.0 20.2 C15.3 17.0 15.3 7.2 12.0 3.9 Z"/>
+        </g>
+      </symbol>
+      <symbol id="ic-star" viewBox="0 0 24 24">
+        <g fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12.0 3.7 L14.5 8.8 L20.1 9.5 L16.1 13.4 L17.0 19.0 L12.0 16.4 L7.0 19.0 L7.9 13.4 L3.9 9.5 L9.5 8.8 Z"/>
+        </g>
+      </symbol>
+      <symbol id="ic-moon" viewBox="0 0 24 24">
+        <g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M15.8 4.5 C11.3 4.7 7.8 8.2 7.9 12.7 C8.0 17.0 11.5 20.3 15.8 20.1 C13.0 18.3 11.4 15.6 11.5 12.5 C11.6 9.4 13.3 6.6 15.8 4.5 Z"/>
+        </g>
+      </symbol>
+      <symbol id="ic-quote" viewBox="0 0 24 24">
+        <g fill="currentColor">
+          <path d="M5.6 17.6 L5.6 12.9 C5.6 9.2 7.6 6.4 11.2 5.3 L11.9 7.4 C9.9 8.1 8.8 9.5 8.6 11.4 L11.2 11.4 L11.2 17.6 Z"/>
+          <path d="M13.1 17.6 L13.1 12.9 C13.1 9.2 15.1 6.4 18.7 5.3 L19.4 7.4 C17.4 8.1 16.3 9.5 16.1 11.4 L18.7 11.4 L18.7 17.6 Z"/>
+        </g>
+      </symbol>
+      <symbol id="ic-sweat" viewBox="0 0 24 24">
+        <g fill="none" stroke="currentColor" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12.2 4.1 C10.5 7.1 7.5 10.4 7.7 14.1 C7.8 16.9 9.8 19.0 12.4 19.0 C15.0 19.0 17.0 16.9 17.0 14.2 C17.0 10.7 13.9 7.1 12.2 4.1 Z"/>
+          <path d="M10.2 14.5 C10.3 15.7 11.0 16.5 12.0 16.7" stroke-width="1.8"/>
+        </g>
+      </symbol>
+      <symbol id="ic-heart" viewBox="0 0 24 24">
+        <g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12.0 19.6 C9.8 17.5 5.4 14.4 5.4 10.4 C5.4 7.9 7.2 6.2 9.4 6.2 C10.7 6.2 11.6 6.9 12.0 7.8 C12.5 6.9 13.4 6.2 14.7 6.2 C16.9 6.2 18.7 7.9 18.7 10.4 C18.7 14.4 14.3 17.5 12.0 19.6 Z"/>
+        </g>
+      </symbol>
+    </defs>
+  </svg>
+
+  <h1>桌宠头顶 · 手绘贴纸风图标设计稿</h1>
+  <div class="sub">18 枚新图标统一采用「圆头粗线 + 轻微手绘弧度」，单色模板可随意染成白色（豆形名牌）、状态色（圆徽章）或子任务蓝色；13pt / 10pt 下优先保证轮廓好认、笔画不糊。下面是 3 倍放大的图标清单和真实在气泡里的效果。</div>
+
+  <div class="section-title"><i></i>18 枚图标清单（放大示意）</div>
+  <div class="grid">
+    <div class="icon-card"><div class="big"><svg><use href="#ic-terminal"/></svg></div><div class="name">终端</div><div class="key">terminal</div></div>
+    <div class="icon-card alt"><div class="big"><svg><use href="#ic-pencil"/></svg></div><div class="name">铅笔</div><div class="key">pencil</div></div>
+    <div class="icon-card"><div class="big"><svg><use href="#ic-search"/></svg></div><div class="name">放大镜</div><div class="key">search</div></div>
+    <div class="icon-card alt2"><div class="big"><svg><use href="#ic-doc"/></svg></div><div class="name">纸页</div><div class="key">doc</div></div>
+    <div class="icon-card"><div class="big"><svg><use href="#ic-check"/></svg></div><div class="name">对勾</div><div class="key">check</div></div>
+    <div class="icon-card alt2"><div class="big"><svg><use href="#ic-bang"/></svg></div><div class="name">感叹号</div><div class="key">bang</div></div>
+
+    <div class="icon-card alt"><div class="big"><svg><use href="#ic-cross"/></svg></div><div class="name">叉号</div><div class="key">cross</div></div>
+    <div class="icon-card"><div class="big"><svg><use href="#ic-dots"/></svg></div><div class="name">省略号</div><div class="key">dots</div></div>
+    <div class="icon-card alt2"><div class="big"><svg><use href="#ic-gear"/></svg></div><div class="name">齿轮</div><div class="key">gear</div></div>
+    <div class="icon-card"><div class="big"><svg><use href="#ic-bulb"/></svg></div><div class="name">灯泡</div><div class="key">bulb</div></div>
+    <div class="icon-card alt"><div class="big"><svg><use href="#ic-wrench"/></svg></div><div class="name">扳手</div><div class="key">wrench</div></div>
+    <div class="icon-card"><div class="big"><svg><use href="#ic-flag"/></svg></div><div class="name">小旗</div><div class="key">flag</div></div>
+
+    <div class="icon-card alt"><div class="big"><svg><use href="#ic-globe"/></svg></div><div class="name">地球</div><div class="key">globe</div></div>
+    <div class="icon-card alt2"><div class="big"><svg><use href="#ic-star"/></svg></div><div class="name">星星</div><div class="key">star</div></div>
+    <div class="icon-card"><div class="big"><svg><use href="#ic-moon"/></svg></div><div class="name">月亮</div><div class="key">moon</div></div>
+    <div class="icon-card alt2"><div class="big"><svg><use href="#ic-quote"/></svg></div><div class="name">引号</div><div class="key">quote</div></div>
+    <div class="icon-card"><div class="big"><svg><use href="#ic-sweat"/></svg></div><div class="name">汗滴</div><div class="key">sweat</div></div>
+    <div class="icon-card alt"><div class="big"><svg><use href="#ic-heart"/></svg></div><div class="name">爱心</div><div class="key">heart</div></div>
+  </div>
+
+  <div class="section-title"><i style="background:#9be6cc"></i>放进气泡里的真实效果</div>
+  <div class="contexts">
+    <div class="ctx">
+      <h3>说话气泡 · 左上角豆形名牌（白色 10pt）</h3>
+      <div class="row">
+        <div class="bean normal"><svg><use href="#ic-quote"/></svg>平常</div>
+        <div class="bean proud"><svg><use href="#ic-star"/></svg>得意</div>
+        <div class="bean complain"><svg><use href="#ic-sweat"/></svg>吐槽</div>
+        <div class="bean worry"><svg><use href="#ic-bang"/></svg>担心</div>
+        <div class="bean comfort"><svg><use href="#ic-heart"/></svg>安慰</div>
+      </div>
+      <h3 style="margin-top:18px">状态胶囊 · 左侧圆形徽章（深色 13pt）</h3>
+      <div class="row">
+        <div class="capsule"><div class="badge" style="background:#efe8db;color:#7d6d58"><svg><use href="#ic-moon"/></svg></div><span style="color:#7d6d58">空闲</span></div>
+        <div class="capsule"><div class="badge" style="background:#ede7fa;color:#7459b4"><svg><use href="#ic-bulb"/></svg></div><span style="color:#7459b4">思考中</span></div>
+        <div class="capsule"><div class="badge" style="background:#fff0c2;color:#96700f"><svg><use href="#ic-bang"/></svg></div><span style="color:#96700f">等你确认</span></div>
+        <div class="capsule"><div class="badge" style="background:#d7f2dd;color:#2f8a5b"><svg><use href="#ic-check"/></svg></div><span style="color:#2f8a5b">搞定啦</span></div>
+        <div class="capsule"><div class="badge" style="background:#ffe0d6;color:#b24f3b"><svg><use href="#ic-cross"/></svg></div><span style="color:#b24f3b">出错了</span></div>
+        <div class="capsule"><div class="badge" style="background:#d8f0fb;color:#2c7fa3"><svg><use href="#ic-dots"/></svg></div><span style="color:#2c7fa3">连接中</span></div>
+        <div class="capsule"><div class="badge" style="background:#e0f4fc;color:#2c7fa3"><svg><use href="#ic-wrench"/></svg></div><span style="color:#2c7fa3">干活中</span></div>
+      </div>
+    </div>
+    <div class="ctx" style="flex:0 0 430px">
+      <h3>干活中 · 多子任务胶囊（13pt）</h3>
+      <div class="row">
+        <div class="capsule multi">
+          <span class="chip"><svg><use href="#ic-pencil"/></svg>改文件×2</span>
+          <span class="sep"></span>
+          <span class="chip"><svg><use href="#ic-search"/></svg>搜代码</span>
+          <span class="sep"></span>
+          <span class="chip more">+1</span>
+        </div>
+      </div>
+      <div class="row" style="margin-top:16px">
+        <div class="capsule multi">
+          <span class="chip"><svg><use href="#ic-terminal"/></svg>跑命令</span>
+          <span class="sep"></span>
+          <span class="chip"><svg><use href="#ic-globe"/></svg>查资料</span>
+        </div>
+      </div>
+      <div class="row" style="margin-top:16px">
+        <div class="capsule multi">
+          <span class="chip"><svg><use href="#ic-doc"/></svg>读文件</span>
+          <span class="sep"></span>
+          <span class="chip"><svg><use href="#ic-flag"/></svg>派任务</span>
+          <span class="sep"></span>
+          <span class="chip"><svg><use href="#ic-gear"/></svg>干活</span>
+        </div>
+      </div>
+      <h3 style="margin-top:22px">真实尺寸（1x）速览</h3>
+      <div class="row" style="gap:8px">
+        <span class="actual" style="padding:8px 12px;gap:12px">
+          <span class="set">
+            <span class="mini badge" style="background:#e0f4fc;color:#2c7fa3"><svg><use href="#ic-pencil"/></svg></span>
+            <span class="mini badge" style="background:#ede7fa;color:#7459b4"><svg><use href="#ic-bulb"/></svg></span>
+            <span class="mini badge" style="background:#fff0c2;color:#96700f"><svg><use href="#ic-bang"/></svg></span>
+            <span class="mini badge" style="background:#d7f2dd;color:#2f8a5b"><svg><use href="#ic-check"/></svg></span>
+            <span class="mini badge" style="background:#ffb29c;color:#b24f3b"><svg><use href="#ic-cross"/></svg></span>
+            <span class="mini badge" style="background:#efe8db;color:#7d6d58"><svg><use href="#ic-moon"/></svg></span>
+          </span>
+        </span>
+      </div>
+      <div class="row" style="margin-top:10px;gap:8px">
+        <span class="mini white" style="width:24px;height:24px;border-radius:50%;background:#6bb5d8"><svg style="width:11px;height:11px"><use href="#ic-quote"/></svg></span>
+        <span class="mini white" style="width:24px;height:24px;border-radius:50%;background:#9b86e0"><svg style="width:11px;height:11px"><use href="#ic-star"/></svg></span>
+        <span class="mini white" style="width:24px;height:24px;border-radius:50%;background:#e57f97"><svg style="width:11px;height:11px"><use href="#ic-sweat"/></svg></span>
+        <span class="mini white" style="width:24px;height:24px;border-radius:50%;background:#dfa63a"><svg style="width:11px;height:11px"><use href="#ic-bang"/></svg></span>
+        <span class="mini white" style="width:24px;height:24px;border-radius:50%;background:#5cbb8c"><svg style="width:11px;height:11px"><use href="#ic-heart"/></svg></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="note">
+    <span><b>线条</b>：圆头圆角为主，带一点手绘的歪扭弧度，不再是方格像素</span>
+    <span><b>辨识度</b>：粗线少细节，缩到 10–13pt 也能一眼认出；齿轮/扳手做了简化处理</span>
+    <span><b>染色</b>：单色模板（currentColor），名牌白、徽章状态色、子任务蓝都能共用一套</span>
+    <span><b>待你确认</b>：哪些图标形状要调（比如扳手、齿轮、纸页）我改完再落到代码里</span>
+  </div>
+</body>
+</html>

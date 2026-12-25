@@ -353,6 +353,7 @@ final class PetTalker {
         2. 要短：10 个字左右，连同标点最多 16 个字，超过就算不合格；只说一个动作，不要罗列两件事，宁短勿长。
         3. 直接用动作开头说接下来要做什么，像自己嘀咕一句：比如「查下 auth.ts 的令牌校验」「先跑一遍登录测试」「补一个过期令牌的测试」；不要用「它要…」「它打算…」这种第三人称转述，不要照抄原文、不要空泛。
         4. \(emotionGuidance(emotion))
+        5. 用 [[ ]] 包住句子里最多一处最想让主人看到的关键短语（2~8 个字，如「先跑 [[登录测试]]」）；只在确实有重点时用，不要每句都用，不要使用其他 Markdown 符号。
         """
         var lines: [String] = []
         lines.append("场景：思考完了 —— 用一句话总结助手接下来打算怎么做")
@@ -382,6 +383,7 @@ final class PetTalker {
         2. 要短：10 个字左右，连同标点最多 16 个字，超过就算不合格；只说一个动作，不要罗列两件事，宁短勿长。
         3. 必须扣住任务近况里的具体内容（主人交代的任务、正在做什么、改什么、卡在哪），不要拿对话标题代替任务内容，也不要空泛。
         4. \(emotionGuidance(emotion))
+        5. 用 [[ ]] 包住句子里最多一处最想让主人看到的关键短语（2~8 个字，如「补一个 [[过期令牌的测试]]」）；只在确实有重点时用，不要每句都用，不要使用其他 Markdown 符号。
         """
 
         var lines: [String] = []
@@ -584,8 +586,43 @@ enum PetTalkClient {
                 changed = true
             }
         }
-        s = s.replacingOccurrences(of: "**", with: "")
-        if s.count > 28 { s = String(s.prefix(28)) + "…" }
+        // 模型偶尔还是用 Markdown 粗体：转成统一的 [[重点]] 标记，保留双色高亮
+        if s.contains("**") {
+            let parts = s.components(separatedBy: "**")
+            var rebuilt = parts[0]
+            var highlighting = true
+            for part in parts.dropFirst() {
+                rebuilt += (highlighting ? "[[" : "]]") + part
+                highlighting.toggle()
+            }
+            if !highlighting { rebuilt += "]]" }
+            s = rebuilt
+        }
+        // 按去标记后的可见字数限长，避免把 [[/]] 截断成半截符号
+        let plainCount = s.replacingOccurrences(of: "[[", with: "").replacingOccurrences(of: "]]", with: "").count
+        if plainCount > 28 {
+            var cut = ""
+            var visible = 0
+            var open = 0
+            var i = s.startIndex
+            while i < s.endIndex && visible < 28 {
+                if s[i...].hasPrefix("[[") {
+                    cut += "[["
+                    open += 1
+                    i = s.index(i, offsetBy: 2)
+                } else if s[i...].hasPrefix("]]") {
+                    cut += "]]"
+                    open = max(0, open - 1)
+                    i = s.index(i, offsetBy: 2)
+                } else {
+                    cut.append(s[i])
+                    visible += 1
+                    i = s.index(after: i)
+                }
+            }
+            if open > 0 { cut += "]]" }
+            s = cut + "…"
+        }
         return s.isEmpty ? nil : s
     }
 }

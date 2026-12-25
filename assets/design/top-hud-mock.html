@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  :root {
+    --brown: #6b5440;
+    --brown2: #8f7560;
+    --cream1: #fffef8;
+    --cream2: #fbf4e4;
+    --shadow: rgba(94, 70, 44, 0.20);
+    --line: rgba(184, 155, 122, 0.42);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    width: 1240px;
+    height: 880px;
+    font-family: "SF Pro Rounded", -apple-system, "PingFang SC", "Hiragino Sans GB", sans-serif;
+    color: var(--brown);
+    background:
+      radial-gradient(1200px 500px at 18% -10%, #fff8ec 0%, rgba(255,248,236,0) 60%),
+      linear-gradient(145deg, #e9f3ec 0%, #f6efe2 55%, #eef4e7 100%);
+    padding: 40px 54px 30px;
+    position: relative;
+    overflow: hidden;
+  }
+  body::before {
+    content: "";
+    position: absolute; inset: 0;
+    background-image: radial-gradient(rgba(170,150,120,.14) 1px, transparent 1.2px);
+    background-size: 14px 14px;
+    pointer-events: none;
+  }
+  h1 { font-size: 25px; margin: 0 0 6px; letter-spacing: .5px; font-weight: 800; }
+  .sub { font-size: 13.5px; color: var(--brown2); margin-bottom: 22px; line-height: 1.6; max-width: 1100px; }
+  .row { display: flex; gap: 38px; position: relative; z-index: 1; }
+  .stage {
+    flex: 1;
+    background: rgba(255, 253, 247, 0.42);
+    border: 2px dashed rgba(143, 117, 96, 0.28);
+    border-radius: 26px;
+    padding: 18px 22px 22px;
+    position: relative;
+  }
+  .cap {
+    display: inline-flex; align-items: center; gap: 8px;
+    background: #fffdf7; color: var(--brown);
+    font-size: 13px; font-weight: 800;
+    padding: 6px 13px; border-radius: 999px;
+    box-shadow: 0 2px 0 rgba(80, 62, 42, 0.14);
+    margin-bottom: 6px;
+  }
+  .cap i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .pet {
+    height: 528px; position: relative;
+    display: flex; flex-direction: column; align-items: center; justify-content: flex-end;
+    padding-bottom: 26px;
+  }
+  .pet img {
+    width: 238px; height: 238px; border-radius: 50%;
+    object-fit: cover;
+    border: 6px solid #fffdf7;
+    box-shadow: 0 16px 30px rgba(80, 62, 42, .18), 0 0 0 1.5px rgba(107, 81, 64, .18);
+    background: #dff0fa;
+  }
+  .pet-label {
+    margin-top: 14px; font-size: 12.5px; color: var(--brown2); font-weight: 700;
+    background: rgba(255,253,247,.8); padding: 5px 12px; border-radius: 999px;
+  }
+  /* ---------- 动森感纸团：米白底 + 有机圆角 + 无硬描边 + 柔和投影 ---------- */
+  .paper {
+    background: linear-gradient(180deg, var(--cream1), var(--cream2));
+    border: 1px solid var(--line);
+    box-shadow: inset 0 1.5px 0 rgba(255,255,255,.9), 0 7px 16px var(--shadow), 0 2px 3px rgba(94,70,44,.10);
+    position: relative;
+  }
+  .tail {
+    position: absolute; left: 50%; bottom: -7px;
+    width: 17px; height: 13px;
+    background: var(--cream2);
+    border-right: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    border-bottom-right-radius: 9px;
+    border-top-left-radius: 3px;
+    transform: translateX(-50%) rotate(45deg) skew(6deg, 6deg);
+    z-index: 1;
+    box-shadow: 3px 3px 5px rgba(94,70,44,.08);
+  }
+  /* ---------- 说话气泡（动森对话泡） ---------- */
+  .speech {
+    width: 356px;
+    padding: 22px 18px 15px 18px;
+    border-radius: 26px 24px 27px 23px / 24px 26px 23px 27px;
+    margin-bottom: 32px;
+  }
+  .bean {
+    position: absolute; top: -12px; left: 16px;
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 4px 12px 4px 8px;
+    border-radius: 999px 999px 999px 6px;
+    color: #fff;
+    font-size: 11px; font-weight: 900; letter-spacing: .5px;
+    transform: rotate(-4deg);
+    box-shadow: 0 2px 0 rgba(94,70,44,.16);
+    white-space: nowrap;
+  }
+  .bean .bico { font-size: 12px; line-height: 1; font-weight: 900; }
+  .bean.normal { background: #6bb5d8; }
+  .bean.proud { background: #9b86e0; }
+  .bean.complain { background: #e57f97; }
+  .bean.worry { background: #dfa63a; }
+  .bean.comfort { background: #5cbb8c; }
+  .speech .text {
+    font-family: "SF Pro Rounded", -apple-system, "PingFang SC", sans-serif;
+    font-size: 14.5px; font-weight: 800; line-height: 1.6;
+    color: var(--brown); letter-spacing: .15px;
+  }
+  .speech .hl { color: #2c8f9e; }
+  .speech .arrow {
+    display: block; margin: 6px auto -5px;
+    width: 0; height: 0;
+    border-left: 6px solid transparent;
+    border-right: 6px solid transparent;
+    border-top: 7px solid #f2b134;
+    filter: drop-shadow(0 1px 0 rgba(160,110,20,.18));
+  }
+  /* ---------- 状态胶囊（同一套纸团语言） ---------- */
+  .capsule {
+    border-radius: 999px;
+    display: inline-flex; align-items: center; gap: 10px;
+    padding: 6px 15px 6px 6px;
+    margin-bottom: 32px;
+    min-height: 36px;
+  }
+  .capsule.multi { padding: 7px 15px; gap: 0; }
+  .capsule .dot-icon {
+    width: 27px; height: 27px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 13px; font-weight: 900;
+  }
+  .capsule .items { display: flex; align-items: center; gap: 10px; }
+  .cap-item { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; font-weight: 800; color: var(--brown); }
+  .cap-item .ico { font-size: 12px; color: #2c7fa3; font-weight: 900; }
+  .cap-sep { width: 1.5px; height: 14px; background: rgba(143,117,96,.28); border-radius: 2px; }
+  .cap-more { font-size: 12px; font-weight: 800; color: var(--brown2); }
+  .capsule.single { padding: 6px 17px 6px 6px; }
+  .capsule.single .label { font-size: 13.5px; font-weight: 900; }
+  .capsule.warn { box-shadow: inset 0 1.5px 0 rgba(255,255,255,.9), 0 7px 16px var(--shadow), 0 0 0 2px rgba(246, 210, 122, .5); }
+  .mini-row { display: flex; gap: 12px; justify-content: center; margin-top: 20px; flex-wrap: wrap; }
+  .mini-row .capsule { margin: 0; }
+  .note {
+    position: relative; z-index: 1; margin-top: 20px;
+    display: flex; gap: 14px; font-size: 12.5px; color: var(--brown2); flex-wrap: wrap;
+  }
+  .note b { color: var(--brown); }
+  .note span { background: rgba(255,253,247,.76); padding: 8px 13px; border-radius: 12px; }
+  .tag-row { display: flex; gap: 8px; align-items: center; justify-content: center; margin-top: 16px; }
+  .tag-row .bean { position: static; transform: rotate(-3deg); }
+</style>
+</head>
+<body>
+  <h1>桌宠头顶 · 双气泡设计稿（动森风格细化版）</h1>
+  <div class="sub">参考《动物森友会》真实对话泡：暖米白「纸团」底、无硬描边、有机圆角（不完全对称）、柔和不发黑的暖棕投影；说话气泡左上角斜贴一颗「豆形名牌」（借自动森角色名条），情绪图标 + 情绪词放在名牌上；尾巴是圆润小尖角，气泡出现带轻微回弹。</div>
+
+  <div class="row">
+    <!-- 状态一：说话气泡 -->
+    <div class="stage">
+      <div class="cap"><i style="background:#7ac7e0"></i>说话时 · 台词气泡</div>
+      <div class="pet">
+        <div class="paper speech">
+          <div class="tail"></div>
+          <div class="bean normal"><span class="bico">❝</span>平常</div>
+          <div class="text">这轮先把提示词资料整理好，再顺手把<span class="hl">改动验一下</span>～</div>
+        </div>
+        <img src="pet.png" alt="pet">
+        <div class="pet-label">最大宽 280pt，最多 3 行，尾巴轻指头顶</div>
+        <div class="tag-row">
+          <div class="bean normal"><span class="bico">❝</span>平常</div>
+          <div class="bean proud"><span class="bico">★</span>得意</div>
+          <div class="bean complain"><span class="bico">💧</span>吐槽</div>
+          <div class="bean worry"><span class="bico">!</span>担心</div>
+          <div class="bean comfort"><span class="bico">♥</span>安慰</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 状态二：状态胶囊 -->
+    <div class="stage">
+      <div class="cap"><i style="background:#9be6cc"></i>不说话时 · 状态胶囊（移到头顶）</div>
+      <div class="pet">
+        <div class="paper capsule multi">
+          <div class="items">
+            <span class="cap-item"><span class="ico">▸</span>改文件 <span class="cap-more">×2</span></span>
+            <span class="cap-sep"></span>
+            <span class="cap-item"><span class="ico">⌕</span>搜代码 <span class="cap-more">×1</span></span>
+            <span class="cap-sep"></span>
+            <span class="cap-more">+1</span>
+          </div>
+        </div>
+        <img src="pet.png" alt="pet">
+        <div class="pet-label">多子任务：去掉左侧圆徽章，直接排子任务</div>
+        <div class="mini-row">
+          <div class="paper capsule single warn">
+            <div class="dot-icon" style="background:#fff0c2;color:#96700f">!</div>
+            <span class="label" style="color:#96700f">等你确认</span>
+          </div>
+          <div class="paper capsule single">
+            <div class="dot-icon" style="background:#ede7fa;color:#7459b4">✦</div>
+            <span class="label" style="color:#7459b4">思考中</span>
+          </div>
+          <div class="paper capsule single">
+            <div class="dot-icon" style="background:#d7f2dd;color:#2f8a5b">✓</div>
+            <span class="label" style="color:#2f8a5b">搞定啦</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="note">
+    <span><b>纸团质感</b>：米白 #fffef8→#fbf4e4，几乎无描边（仅极浅暖棕细线 + 柔和投影）</span>
+    <span><b>说话时</b>：左上豆形名牌承载情绪图标 + 情绪词，气泡里只放台词</span>
+    <span><b>切换动效</b>：旧形态淡出缩 94% 上移，新形态 0.24s 回弹放大 106%→100%（动森式 Q 弹冒出）</span>
+    <span><b>配色</b>：状态色与主面板一致；字体用系统圆体，深暖棕 #6b5440</span>
+  </div>
+</body>
+</html>

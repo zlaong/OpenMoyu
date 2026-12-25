@@ -38,6 +38,10 @@ final class PetView: NSView {
     private var lastSpeechId: Int = 0
     private var lastSpeechOpacity: CGFloat = -1
     private var speechHideWork: DispatchWorkItem?
+    private let confetti = ConfettiEmitter()
+    private var plateHiddenBySpeech = false
+    private var speechFadingOut = false
+    private var hudAnimToken = 0
     private var rotationTimer: Timer?
     private var lastPoolAction: [String: String] = [:]
 
@@ -106,28 +110,28 @@ final class PetView: NSView {
         layoutSpeechBubble()
     }
 
-    /// 脚底状态牌：宽度随状态文字自适应，水平居中，放在脚底下方；状态切换时外框平滑伸缩
+    /// 头顶插槽锚点：两种气泡的尾巴尖都落在这里，切换时位置不跳
+    private var hudAnchorY: CGFloat {
+        stageView.frame.minY + stageView.frame.height * 1.2 - 12 * scale
+    }
+
+    /// 状态胶囊：宽度随内容自适应，水平居中，移到角色头顶（与台词气泡同一个插槽）
     private func layoutPlate(animated: Bool = true) {
         let s = scale
         let w = plateView.measuredWidth(scale: s)
         let h = FootStatusPlateView.totalHeight * s
-        let target = NSRect(x: (bounds.width - w) / 2, y: 8 * s, width: w, height: h)
+        let target = NSRect(x: (bounds.width - w) / 2, y: hudAnchorY, width: w, height: h)
         plateView.setTargetFrame(target, animated: animated)
         plateView.layoutSubtreeIfNeeded()
     }
 
-    /// 台词气泡：宽度随文字自适应（96~262px），底部尖尾落在头顶
+    /// 台词气泡：宽度随文字自适应（96~280px），底部小尾巴落在同一个头顶插槽
     private func layoutSpeechBubble() {
         let s = scale
-        let panelW = speechBubble.measuredPanelWidth(s)
-        let frameW = (SpeechBubbleView.outlineW * 2 + SpeechBubbleView.shadowDX) * s + panelW
-        let frameH = (SpeechBubbleView.tailH + SpeechBubbleView.outlineW) * s + speechBubble.measuredPanelHeight(panelW: panelW, scale: s)
-        let x = (bounds.width - frameW) / 2
-        let y = stageView.frame.minY + stageView.frame.height * 1.2 - 12 * s
-        let newFrame = NSRect(x: x, y: y, width: frameW, height: frameH)
+        let size = speechBubble.frameSize(scale: s)
+        let newFrame = NSRect(x: (bounds.width - size.width) / 2, y: hudAnchorY, width: size.width, height: size.height)
         if speechBubble.frame != newFrame {
             speechBubble.frame = newFrame
-            speechBubble.needsDisplay = true
         }
     }
 
@@ -142,13 +146,13 @@ final class PetView: NSView {
         )
         var rects = [fishHit]
         let pf = plateView.frame
-        if pf.width > 1 {
+        if pf.width > 1, plateView.alphaValue > 0.05 {
             rects.append(pf.insetBy(dx: -2 * s, dy: -2 * s))
         }
         if speechBubble.alphaValue > 0.05 {
             let f = speechBubble.frame
-            let visibleW = f.width - SpeechBubbleView.shadowDX * s
-            rects.append(NSRect(x: f.minX, y: f.minY, width: visibleW, height: f.height - SpeechBubbleView.outlineW * s))
+            let margin = SpeechBubbleView.marginX * s
+            rects.append(NSRect(x: f.minX + margin, y: f.minY, width: f.width - margin * 2, height: f.height - 3 * s))
         }
         return rects
     }
@@ -189,8 +193,9 @@ final class PetView: NSView {
         let newItems = plateItems(st)
         plateView.apply(mood: st.mood, scale: scale, backing: backing, items: newItems)
         layoutPlate(animated: prevMood != st.mood || prevItems != newItems)
-        if prevMood != st.mood, st.mood == .success {
-            plateView.playSuccessSparks()
+        if prevMood != st.mood, st.mood == .success, let host = layer {
+            // 彩屑挂在整只桌宠的图层上：无论当前显示的是气泡还是胶囊，都能正常看到
+            confetti.play(host: host, rect: plateView.frame, scale: scale)
         }
 
         // 头顶台词气泡：只有来了新的一句才弹出
@@ -199,6 +204,9 @@ final class PetView: NSView {
             lastSpeechOpacity = opacity
             speechBubble.bubbleOpacity = opacity
             speechBubble.needsDisplay = true
+            // 状态胶囊与台词气泡共用同一透明度设置，且都只透纸面不透字
+            plateView.bubbleOpacity = opacity
+            plateView.needsDisplay = true
         }
         if let line = st.speech, line.id != lastSpeechId {
             lastSpeechId = line.id
@@ -242,32 +250,152 @@ final class PetView: NSView {
         }
     }
 
-    // MARK: - 台词气泡
+    // MARK: - 头顶双气泡（台词气泡 / 状态胶囊 同插槽丝滑切换）
+
+    /// 以底边中心为锚点做缩放 + 位移：气泡尾巴尖始终钉在头顶插槽，不上下漂
+    private func bottomAnchoredTransform(scale k: CGFloat, height h: CGFloat, dy: CGFloat = 0) -> CATransform3D {
+        var t = CATransform3DIdentity
+        t.m11 = k
+        t.m22 = k
+        t.m42 = dy - (1 - k) * h / 2
+        return t
+    }
+
+    private func animateHUDIn(_ view: NSView, replacing: Bool) {
+        guard let l = view.layer else { return }
+        l.removeAnimation(forKey: "hudPop")
+        l.removeAnimation(forKey: "hudIn")
+        l.removeAnimation(forKey: "hudOut")
+        l.removeAnimation(forKey: "hudFadeOut")
+        let h = view.bounds.height
+        view.alphaValue = 1
+        if replacing {
+            // 同一位置换一句新台词：轻 Q 弹 + 轻微淡入，不闪屏
+            let pop = CAKeyframeAnimation(keyPath: "transform")
+            pop.values = [
+                NSValue(caTransform3D: bottomAnchoredTransform(scale: 0.97, height: h)),
+                NSValue(caTransform3D: bottomAnchoredTransform(scale: 1.015, height: h)),
+                NSValue(caTransform3D: CATransform3DIdentity)
+            ]
+            pop.keyTimes = [0, 0.55, 1]
+            pop.duration = 0.26
+            pop.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            l.add(pop, forKey: "hudPop")
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0.6
+            fade.toValue = 1.0
+            fade.duration = 0.22
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            l.add(fade, forKey: "hudIn")
+            return
+        }
+        let pop = CAKeyframeAnimation(keyPath: "transform")
+        pop.values = [
+            NSValue(caTransform3D: bottomAnchoredTransform(scale: 0.86, height: h, dy: -2)),
+            NSValue(caTransform3D: bottomAnchoredTransform(scale: 1.035, height: h)),
+            NSValue(caTransform3D: bottomAnchoredTransform(scale: 0.995, height: h)),
+            NSValue(caTransform3D: CATransform3DIdentity)
+        ]
+        pop.keyTimes = [0, 0.58, 0.82, 1]
+        pop.duration = 0.34
+        pop.timingFunctions = [
+            CAMediaTimingFunction(name: .easeOut),
+            CAMediaTimingFunction(name: .easeInEaseOut),
+            CAMediaTimingFunction(name: .easeOut)
+        ]
+        l.add(pop, forKey: "hudPop")
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0.0
+        fade.toValue = 1.0
+        fade.duration = 0.18
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        l.add(fade, forKey: "hudIn")
+    }
+
+    private func hidePlateForSpeech(token: Int) {
+        guard !plateHiddenBySpeech || plateView.alphaValue > 0.01 else { return }
+        plateHiddenBySpeech = true
+        guard let l = plateView.layer else { plateView.alphaValue = 0; return }
+        l.removeAnimation(forKey: "hudPop")
+        l.removeAnimation(forKey: "hudIn")
+        l.removeAnimation(forKey: "hudOut")
+        l.removeAnimation(forKey: "hudFadeOut")
+        l.removeAnimation(forKey: "bump")
+        l.removeAnimation(forKey: "shake")
+        let h = plateView.bounds.height
+        let out = CAKeyframeAnimation(keyPath: "transform")
+        out.values = [
+            NSValue(caTransform3D: CATransform3DIdentity),
+            NSValue(caTransform3D: bottomAnchoredTransform(scale: 0.92, height: h, dy: -3))
+        ]
+        out.duration = 0.16
+        out.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        out.fillMode = .forwards
+        out.isRemovedOnCompletion = false
+        l.add(out, forKey: "hudOut")
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = l.presentation()?.opacity ?? plateView.alphaValue
+        fade.toValue = 0.0
+        fade.duration = 0.16
+        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        fade.fillMode = .forwards
+        fade.isRemovedOnCompletion = false
+        l.add(fade, forKey: "hudFadeOut")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.17) { [weak self, weak l] in
+            guard let self, self.hudAnimToken == token, let l else { return }
+            l.removeAnimation(forKey: "hudOut")
+            l.removeAnimation(forKey: "hudFadeOut")
+            self.plateView.alphaValue = 0
+        }
+    }
+
+    private func showPlateAnimated() {
+        plateHiddenBySpeech = false
+        let h = plateView.bounds.height
+        plateView.alphaValue = 1
+        guard let l = plateView.layer else { return }
+        l.removeAnimation(forKey: "hudOut")
+        l.removeAnimation(forKey: "hudFadeOut")
+        l.removeAnimation(forKey: "hudPop")
+        l.removeAnimation(forKey: "hudIn")
+        let pop = CAKeyframeAnimation(keyPath: "transform")
+        pop.values = [
+            NSValue(caTransform3D: bottomAnchoredTransform(scale: 0.86, height: h, dy: -2)),
+            NSValue(caTransform3D: bottomAnchoredTransform(scale: 1.035, height: h)),
+            NSValue(caTransform3D: bottomAnchoredTransform(scale: 0.995, height: h)),
+            NSValue(caTransform3D: CATransform3DIdentity)
+        ]
+        pop.keyTimes = [0, 0.58, 0.82, 1]
+        pop.duration = 0.32
+        pop.timingFunctions = [
+            CAMediaTimingFunction(name: .easeOut),
+            CAMediaTimingFunction(name: .easeInEaseOut),
+            CAMediaTimingFunction(name: .easeOut)
+        ]
+        l.add(pop, forKey: "hudPop")
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0.0
+        fade.toValue = 1.0
+        fade.duration = 0.16
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        l.add(fade, forKey: "hudIn")
+    }
 
     private func showSpeech(_ line: SpeechLine) {
         speechHideWork?.cancel()
+        let replacing = speechBubble.visible && speechBubble.alphaValue > 0.05 && !speechFadingOut
+        speechFadingOut = false
+        hudAnimToken += 1
+        let token = hudAnimToken
         speechBubble.line = line.text
         speechBubble.emotion = line.emotion
         speechBubble.visible = true
         layoutSpeechBubble()
         speechBubble.needsDisplay = true
-        if let l = speechBubble.layer {
-            l.removeAllAnimations()
+        if !replacing {
+            hidePlateForSpeech(token: token)
         }
-        speechBubble.alphaValue = 1
-        if let l = speechBubble.layer {
-            let pop = CAKeyframeAnimation(keyPath: "transform.scale")
-            pop.values = [0.9, 1.03, 1.0]
-            pop.keyTimes = [0, 0.6, 1]
-            pop.duration = 0.28
-            pop.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            l.add(pop, forKey: "pop")
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = 0.0
-            fade.toValue = 1.0
-            fade.duration = 0.16
-            l.add(fade, forKey: "fadeIn")
-        }
+        animateHUDIn(speechBubble, replacing: replacing)
         let work = DispatchWorkItem { [weak self] in
             self?.hideSpeechBubble()
         }
@@ -279,15 +407,58 @@ final class PetView: NSView {
 
     private func hideSpeechBubble() {
         speechHideWork = nil
-        guard speechBubble.alphaValue > 0.01, speechBubble.visible else { return }
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.22
-            speechBubble.animator().alphaValue = 0
-        }, completionHandler: { [weak self] in
-            guard let self, self.speechBubble.alphaValue < 0.05 else { return }
+        guard speechBubble.visible, speechBubble.alphaValue > 0.01 else {
+            speechFadingOut = false
+            if plateHiddenBySpeech { showPlateAnimated() }
+            return
+        }
+        speechFadingOut = true
+        hudAnimToken += 1
+        let token = hudAnimToken
+        guard let l = speechBubble.layer else {
+            speechBubble.alphaValue = 0
+            speechBubble.visible = false
+            showPlateAnimated()
+            return
+        }
+        l.removeAnimation(forKey: "hudPop")
+        l.removeAnimation(forKey: "hudIn")
+        l.removeAnimation(forKey: "hudOut")
+        l.removeAnimation(forKey: "hudFadeOut")
+        let h = speechBubble.bounds.height
+        let out = CAKeyframeAnimation(keyPath: "transform")
+        out.values = [
+            NSValue(caTransform3D: CATransform3DIdentity),
+            NSValue(caTransform3D: bottomAnchoredTransform(scale: 0.92, height: h, dy: -3))
+        ]
+        out.duration = 0.18
+        out.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        out.fillMode = .forwards
+        out.isRemovedOnCompletion = false
+        l.add(out, forKey: "hudOut")
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1.0
+        fade.toValue = 0.0
+        fade.duration = 0.18
+        fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        fade.fillMode = .forwards
+        fade.isRemovedOnCompletion = false
+        l.add(fade, forKey: "hudFadeOut")
+        // 胶囊在台词气泡淡出后半程就冒出来，两边略微重叠，观感更连贯不空档
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.11) { [weak self] in
+            guard let self, self.hudAnimToken == token, self.speechFadingOut else { return }
+            if self.plateHiddenBySpeech { self.showPlateAnimated() }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.19) { [weak self, weak l] in
+            guard let self, self.hudAnimToken == token, let l else { return }
+            l.removeAnimation(forKey: "hudOut")
+            l.removeAnimation(forKey: "hudFadeOut")
+            self.speechBubble.alphaValue = 0
             self.speechBubble.visible = false
+            self.speechFadingOut = false
             self.speechBubble.needsDisplay = true
-        })
+            if self.plateHiddenBySpeech { self.showPlateAnimated() }
+        }
     }
 
     // MARK: - 脚底子任务（照搬旧版头顶第一行逻辑：同类合并 ×N、最多 3 类、超出折叠 +N；不显示会话与时长）
