@@ -152,6 +152,9 @@ final class PetController: NSObject, ObservableObject {
     struct PlanRecord { var items: [PlanStep]; var at: Double }
     var sessionPlans: [String: PlanRecord] = [:]
     var sessionFailures: [String: [Double]] = [:]
+    /// 每个会话最近一次有实质内容的用户输入（来自会话消息，不是自动生成的会话标题）
+    var sessionGoal: [String: (text: String, at: Double)] = [:]
+    private var goalFetching = Set<String>()
 
     var tickTimer: Timer?
     var sseTask: Task<Void, Never>?
@@ -197,7 +200,8 @@ final class PetController: NSObject, ObservableObject {
                 baseUrl: self.config.sayBaseUrl,
                 model: self.config.sayModel,
                 apiKey: self.config.sayApiKey,
-                cadence: self.config.sayCadence
+                cadence: self.config.sayCadence,
+                visible: self.config.petVisible && !self.autoHidden
             )
         }
         talker.snapshotProvider = { [weak self] in self?.buildSpeechSnapshot() }
@@ -649,6 +653,7 @@ final class PetController: NSObject, ObservableObject {
             for sid in activeIds {
                 running.insert(sid)
                 _ = ensureSig(sid)
+                if !isChildSession(sid) && sessionGoal[sid] == nil { refreshGoalSoon(sid) }
             }
             let toRemove = running.filter { !activeIds.contains($0) }
             for sid in toRemove {
@@ -699,7 +704,7 @@ final class PetController: NSObject, ObservableObject {
     }
 
     let workTypes: Set<String> = [
-        "session.reasoning.delta", "session.text.delta", "session.reasoning.started", "session.step.started",
+        "session.reasoning.delta", "session.text.delta", "session.reasoning.started", "session.reasoning.ended", "session.step.started",
         "session.tool.input.started", "session.tool.called", "session.tool.success", "session.tool.failed",
         "session.execution.started", "session.execution.succeeded", "session.execution.failed",
         "session.execution.interrupted",
@@ -814,6 +819,7 @@ final class PetController: NSObject, ObservableObject {
                 sessionSteps.removeValue(forKey: sid)
                 pendingFailureDetail.removeValue(forKey: sid)
                 sessionFailures.removeValue(forKey: sid)
+                if !isChildSession(sid) { refreshGoalSoon(sid) }
             }
             lastAnyActivity = now
             updateLastActive(sid)
@@ -862,7 +868,7 @@ final class PetController: NSObject, ObservableObject {
         lastAnyActivity = now
         updateLastActive(sid)
         switch type {
-        case "session.reasoning.started", "session.step.started", "session.reasoning.delta", "session.text.delta":
+        case "session.reasoning.started", "session.step.started", "session.reasoning.delta", "session.text.delta", "session.reasoning.ended":
             s.lastDelta = now
         case "session.tool.input.started":
             let name = (d["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "tool"
@@ -932,6 +938,14 @@ final class PetController: NSObject, ObservableObject {
         }
         // 流式逐字事件只更新时间戳，交给 0.25s tick 统一刷新，避免主线程高频重算状态
         if type == "session.reasoning.delta" || type == "session.text.delta" { return }
+        // 一轮思考结束：把助手刚想完的思路交给桌宠，压成一句"接下来打算怎么做"显性显示
+        if type == "session.reasoning.ended" {
+            let reasoning = (d["text"] as? String) ?? ""
+            if !reasoning.isEmpty, !isChildSession(sid) {
+                talker.noteReasoningEnded(text: reasoning)
+            }
+            return
+        }
         publishState()
     }
 
@@ -1253,6 +1267,47 @@ final class PetController: NSObject, ObservableObject {
 
     // MARK: - 桌宠说话：任务近况
 
+    /// 异步刷新某会话的"最近一次有实质内容的用户输入"，失败或超时就保留上一次的结果
+    private func refreshGoalSoon(_ sid: String) {
+        if goalFetching.contains(sid) { return }
+        goalFetching.insert(sid)
+        Task { @MainActor in
+            defer { self.goalFetching.remove(sid) }
+            guard let obj = try? await self.ocGet("/api/session/\(self.encPath(sid))/message?limit=12&order=desc", timeout: 3) else { return }
+            let root = obj as? [String: Any]
+            let list = root?["data"] as? [[String: Any]] ?? []
+            var fallback: String?
+            for m in list where (m["type"] as? String) == "user" {
+                let raw = (m["text"] as? String) ?? ""
+                let cleaned = self.normalizeGoalText(raw)
+                if cleaned.isEmpty { continue }
+                if fallback == nil { fallback = cleaned }
+                if self.isMeaningfulGoal(cleaned) {
+                    self.sessionGoal[sid] = (cleaned, nowSec())
+                    return
+                }
+            }
+            if let f = fallback { self.sessionGoal[sid] = (f, nowSec()) }
+        }
+    }
+
+    private func normalizeGoalText(_ raw: String) -> String {
+        var t = raw.replacingOccurrences(of: "```", with: " ")
+        t = t.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+        return shortText(t, 90)
+    }
+
+    /// 过滤掉"继续 / 好的 / 开干"这类没有任务信息的简短回复
+    private func isMeaningfulGoal(_ text: String) -> Bool {
+        let stripped = text.components(separatedBy: CharacterSet.punctuationCharacters.union(.symbols).union(.whitespacesAndNewlines)).joined()
+        if stripped.count < 6 { return false }
+        var rest = stripped.lowercased()
+        for w in ["继续吧", "继续", "好的", "可以", "开干", "开始吧", "没问题", "这个我看下", "我看下", "知道了", "收到", "嗯嗯", "ok", "行", "嗯"] {
+            rest = rest.replacingOccurrences(of: w, with: "")
+        }
+        return rest.count >= 4
+    }
+
     /// 从待办工具的参数里提取计划（只保留每条内容的前 26 个字和完成状态）
     func parsePlanInput(_ input: Any?) -> [PlanStep]? {
         guard let dict = input as? [String: Any] else { return nil }
@@ -1294,6 +1349,8 @@ final class PetController: NSObject, ObservableObject {
             snap.stepCount = r.steps
             snap.errorDetail = r.detail
             if mood == .error { snap.failures = 1 }
+            snap.sessionId = lastActiveSid ?? ""
+            if let sid = lastActiveSid { snap.goal = sessionGoal[sid]?.text ?? "" }
             return snap
         }
 
@@ -1307,6 +1364,8 @@ final class PetController: NSObject, ObservableObject {
         snap.sessionId = sid
         let meta = metaFor(sid)
         snap.title = meta.title == "未命名会话" ? lastActiveTitle : meta.title
+        snap.goal = sessionGoal[sid]?.text ?? ""
+        if !isChildSession(sid), snap.goal.isEmpty { refreshGoalSoon(sid) }
         if let sg = sigs[sid] {
             snap.runStartedAt = sg.startedAt
             snap.elapsed = max(0, now - sg.startedAt)
@@ -1403,6 +1462,8 @@ final class PetController: NSObject, ObservableObject {
         }
         sessionPlans = sessionPlans.filter { sid, rec in now - rec.at <= 1800 || running.contains(sid) || awaitingSessions.contains(sid) }
         if sessionPlans.count > 60 { sessionPlans.removeAll() }
+        sessionGoal = sessionGoal.filter { sid, rec in now - rec.at <= 7200 || running.contains(sid) }
+        if sessionGoal.count > 80 { sessionGoal.removeAll() }
 
         if let a = atomic {
             if now - a.start < T_ATOMIC {

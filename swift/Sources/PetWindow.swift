@@ -269,7 +269,9 @@ final class PetView: NSView {
             self?.hideSpeechBubble()
         }
         speechHideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0, execute: work)
+        // 停留时长按字数自适应：短句也至少停 6.5 秒，最长 10 秒，留够看清的时间
+        let visibleSeconds = min(10.0, max(6.5, 4.0 + 0.22 * Double(line.text.count)))
+        DispatchQueue.main.asyncAfter(deadline: .now() + visibleSeconds, execute: work)
     }
 
     private func hideSpeechBubble() {

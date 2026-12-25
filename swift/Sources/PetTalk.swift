@@ -23,6 +23,8 @@ struct PlanStep: Equatable {
 struct SpeechSnapshot {
     var sessionId: String = ""
     var title: String = ""
+    /// 主人最近一次有实质内容的输入（来自会话消息，不是自动生成的会话标题）
+    var goal: String = ""
     var mood: Mood = .idle
     var toolLabel: String = ""
     var target: String = ""
@@ -49,9 +51,11 @@ struct TalkConfig {
     var model: String
     var apiKey: String
     var cadence: String
+    var visible: Bool = true
 
     var active: Bool {
         enabled
+            && visible
             && !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -63,7 +67,7 @@ struct TalkConfig {
 @MainActor
 final class PetTalker {
     enum Kind {
-        case start, stuck, waiting, overtime, done, error, idle
+        case start, stuck, waiting, overtime, progress, done, error, idle
     }
 
     struct Cadence {
@@ -84,6 +88,11 @@ final class PetTalker {
     private var pendingStart: DispatchWorkItem?
     private var lastStuckAt: Double = -1e9
     private var spokenOvertimeRun: String = ""
+    private var progressRunKey: String = ""
+    private var lastProgressAt: Double = -1e9
+    private var planLastAt: Double = -1e9
+    private var planTimes: [Double] = []
+    private var planSpokenRunKey: String = ""
     private var idleSpoken = false
     private var inFlight = 0
     private var latestState: RuntimeState?
@@ -97,6 +106,15 @@ final class PetTalker {
         }
     }
 
+    /// 思考完说计划的节奏单独算：不受"情绪时刻"的 45 秒冷却限制，但也不能刷屏
+    static func planCadence(_ key: String) -> Cadence {
+        switch key {
+        case "quiet": return Cadence(minGap: 30, window: 300, maxCalls: 4)
+        case "chatty": return Cadence(minGap: 5, window: 300, maxCalls: 15)
+        default: return Cadence(minGap: 10, window: 300, maxCalls: 8)
+        }
+    }
+
     /// 每次状态发布时调用；内部只做轻量判断，真正需要说话时才发请求
     func observe(state st: RuntimeState, now: Double) {
         let mood = st.mood
@@ -106,6 +124,7 @@ final class PetTalker {
         guard let cfg = configProvider?(), cfg.active else {
             cancelPendingStart()
             announcedRunKey = ""
+            progressRunKey = ""
             idleSpoken = false
             return
         }
@@ -117,6 +136,7 @@ final class PetTalker {
         if mood == .idle {
             cancelPendingStart()
             announcedRunKey = ""
+            progressRunKey = ""
             if !idleSpoken, now - st.since >= 600 {
                 if fire(.idle, emotion: .normal) { idleSpoken = true }
             }
@@ -131,11 +151,11 @@ final class PetTalker {
         // 进入等待 / 完成 / 出错
         if mood != prev {
             if mood == .waiting {
-                _ = fire(.waiting, emotion: .worry)
+                _ = fire(.waiting, emotion: .worry, urgent: true)
             } else if mood == .success {
-                _ = fire(.done, emotion: .proud)
+                _ = fire(.done, emotion: .proud, urgent: true)
             } else if mood == .error {
-                _ = fire(.error, emotion: .comfort)
+                _ = fire(.error, emotion: .comfort, urgent: true)
             }
         }
 
@@ -162,6 +182,14 @@ final class PetTalker {
             if snap.elapsed >= 300, spokenOvertimeRun != runKey {
                 if fire(.overtime, emotion: .worry) { spokenOvertimeRun = runKey }
             }
+            // 进度汇报：活干久了偶尔报一下做到哪了（每 2.5 分钟一次，至少干满 2 分钟才报）
+            if progressRunKey != runKey {
+                progressRunKey = runKey
+                lastProgressAt = now
+            }
+            if snap.elapsed >= 120, now - lastProgressAt >= 150 {
+                if fire(.progress, emotion: .normal) { lastProgressAt = now }
+            }
         }
     }
 
@@ -176,11 +204,12 @@ final class PetTalker {
             guard busy.contains(cur.mood) else { return }
             guard let snap = self.snapshotProvider?() else { return }
             let key = "\(snap.sessionId)|\(Int(snap.runStartedAt))"
-            guard key == runKey else { return }
+            guard key == runKey, self.planSpokenRunKey != runKey else { return }
             _ = self.fire(.start, emotion: .normal)
         }
         pendingStart = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: work)
+        // 兜底：先等 6 秒，给"思考完总结计划"让路；没有思考文本的模型才会用到开工复述
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6.0, execute: work)
     }
 
     private func cancelPendingStart() {
@@ -189,14 +218,17 @@ final class PetTalker {
     }
 
     @discardableResult
-    private func fire(_ kind: Kind, emotion: SpeechEmotion) -> Bool {
+    private func fire(_ kind: Kind, emotion: SpeechEmotion, urgent: Bool = false) -> Bool {
         guard let cfg = configProvider?(), cfg.active else { return false }
         guard inFlight < PetTalker.maxInFlight else { return false }
         guard let snap = snapshotProvider?() else { return false }
         let now = nowSec()
         let cad = PetTalker.cadence(cfg.cadence)
         callTimes.removeAll { now - $0 > cad.window }
-        guard now - lastSpokeAt >= cad.minGap, callTimes.count < cad.maxCalls else { return false }
+        // 等你确认 / 搞定 / 出错 属于重要时刻，不受"两句至少隔 45 秒"的限制
+        if !urgent {
+            guard now - lastSpokeAt >= cad.minGap, callTimes.count < cad.maxCalls else { return false }
+        }
         lastSpokeAt = now
         callTimes.append(now)
 
@@ -240,6 +272,7 @@ final class PetTalker {
         case .stuck: return "卡住吐槽"
         case .waiting: return "等你确认"
         case .overtime: return "拖太久"
+        case .progress: return "进度汇报"
         case .done: return "搞定庆祝"
         case .error: return "出错安慰"
         case .idle: return "空闲闲聊"
@@ -248,10 +281,11 @@ final class PetTalker {
 
     private static func sceneInstruction(_ kind: Kind) -> String {
         switch kind {
-        case .start: return "刚开工，用一句话复述你理解的「打算怎么干」，让主人知道你有数"
+        case .start: return "刚开工，根据主人刚交代的任务，用一句话复述你打算怎么干"
         case .stuck: return "事情卡住了（反复改同一处或连续失败），轻轻吐槽这件事难缠，顺便给自己和主人打气"
         case .waiting: return "轮到主人确认或回答，提醒主人过来看一眼"
         case .overtime: return "这一轮拖得有点久，小声抱怨等得腿酸，或者催一催"
+        case .progress: return "活已经干了一会儿，围绕主人交代的任务，简短汇报现在做到哪一步、接下来要做什么，不要复述整个计划"
         case .done: return "搞定了，简短庆祝并求夸"
         case .error: return "出错了，先安慰主人，再表示没关系、可以重来"
         case .idle: return "没在干活，随口和主人搭一句话（困了、摸鱼、关心都行）"
@@ -268,6 +302,70 @@ final class PetTalker {
         }
     }
 
+    /// 编程助手一轮思考结束时调用：把刚想完的思路压成一句"接下来打算怎么做"，显性显示出来
+    func noteReasoningEnded(text: String) {
+        guard let cfg = configProvider?(), cfg.active else { return }
+        guard inFlight < PetTalker.maxInFlight else { return }
+        let reasoning = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard reasoning.count >= 40 else { return }   // 太短的思考没啥好总结
+        let now = nowSec()
+        let cad = PetTalker.planCadence(cfg.cadence)
+        planTimes.removeAll { now - $0 > cad.window }
+        guard now - planLastAt >= cad.minGap, planTimes.count < cad.maxCalls else { return }
+        planLastAt = now
+        planTimes.append(now)
+        // 有思考总结了，就不需要再发兜底的"开工复述"
+        cancelPendingStart()
+        let snap = snapshotProvider?()
+        let runKey = snap.map { "\($0.sessionId)|\(Int($0.runStartedAt))" } ?? ""
+        planSpokenRunKey = runKey
+        let excerpt = reasoning.count > 900 ? String(reasoning.suffix(900)) : reasoning
+        let (system, user) = PetTalker.buildPlanPrompt(reasoning: excerpt, snap: snap, emotion: .normal)
+        seq += 1
+        let id = seq
+        inFlight += 1
+        Task { [weak self] in
+            let line = await PetTalkClient.requestLine(
+                baseUrl: cfg.baseUrl, model: cfg.model, apiKey: cfg.apiKey,
+                system: system, user: user
+            )
+            guard let self else { return }
+            self.inFlight = max(0, self.inFlight - 1)
+            guard let line, let cur = self.configProvider?(), cur.active else { return }
+            self.onLine?(SpeechLine(id: id, text: line, emotion: .normal))
+        }
+    }
+
+    /// 思考完总结的提示词：基于助手刚想完的思路，只取"接下来要做什么"
+    static func buildPlanPrompt(reasoning: String, snap: SpeechSnapshot?, emotion: SpeechEmotion) -> (String, String) {
+        let p = persona(snap?.skinId ?? "deepseek")
+        let system = """
+        你是桌面宠物「\(p.name)」，\(p.style)
+        你在主人的电脑桌面上陪着 ta 用 AI 写代码。编程助手刚刚想完一段思路，现在请你用一句话告诉主人：它接下来打算怎么做。
+        硬性要求：
+        1. 只输出这一句台词本身：不要引号、不要括号动作描写、不要表情符号、不要换行、不要解释。
+        2. 要短：10 个字左右，连同标点最多 16 个字，超过就算不合格；只说一个动作，不要罗列两件事，宁短勿长。
+        3. 直接说它接下来要做什么（改什么、查什么、跑什么），可以用「它要…」「先去…」开头，不要照抄原文、不要空泛。
+        4. \(emotionGuidance(emotion))
+        """
+        var lines: [String] = []
+        lines.append("场景：思考完了 —— 用一句话总结助手接下来打算怎么做")
+        if let snap {
+            if !snap.goal.isEmpty {
+                lines.append("- 主人交代的任务：\(snap.goal)")
+            } else if !snap.title.isEmpty {
+                lines.append("- 对话主题（仅供参考）：\(snap.title)")
+            }
+            if !snap.toolLabel.isEmpty {
+                let doing = [snap.toolLabel, snap.target.isEmpty ? "" : "（\(snap.target)）"].joined()
+                lines.append("- 最近在做的：\(doing)")
+            }
+        }
+        lines.append("- 助手刚才的思路（可能很长、可能是英文，只取它接下来打算做什么）：")
+        lines.append(reasoning)
+        return (system, lines.joined(separator: "\n"))
+    }
+
     static func buildPrompt(kind: Kind, snap: SpeechSnapshot, emotion: SpeechEmotion) -> (String, String) {
         let p = persona(snap.skinId)
         let system = """
@@ -275,8 +373,8 @@ final class PetTalker {
         你在主人的电脑桌面上陪着 ta 用 AI 写代码，现在要根据「任务近况」说一句应景的话。
         硬性要求：
         1. 只输出这一句台词本身：不要引号、不要括号动作描写、不要表情符号、不要换行、不要解释。
-        2. 15 到 30 个汉字，自然的中文口语，可以带一个语气词。
-        3. 必须扣住任务近况里的具体内容（提到具体在做什么、改什么、卡在哪），不要空泛。
+        2. 要短：10 个字左右，连同标点最多 16 个字，超过就算不合格；只说一个动作，不要罗列两件事，宁短勿长。
+        3. 必须扣住任务近况里的具体内容（主人交代的任务、正在做什么、改什么、卡在哪），不要拿对话标题代替任务内容，也不要空泛。
         4. \(emotionGuidance(emotion))
         """
 
@@ -286,7 +384,12 @@ final class PetTalker {
             lines.append("任务近况：主人现在没在干活，桌面很安静。")
         } else {
             lines.append("任务近况：")
-            if !snap.title.isEmpty { lines.append("- 对话主题：\(snap.title)") }
+            if !snap.goal.isEmpty {
+                lines.append("- 主人刚交代的任务：\(snap.goal)")
+            } else if !snap.title.isEmpty {
+                // 还没拿到主人输入时才退回对话标题（标题是自动起的，可能滞后）
+                lines.append("- 对话主题（仅供参考）：\(snap.title)")
+            }
             let doing = [snap.toolLabel, snap.target.isEmpty ? "" : "（\(snap.target)）"].joined()
             if !doing.isEmpty { lines.append("- 正在做：\(doing)") }
             let done = snap.plan.filter { $0.done }.map(\.text).prefix(3)
@@ -374,7 +477,7 @@ enum PetTalkClient {
 
     /// 要一句台词；任何失败/超时都返回 nil（当没这句，不报错不打扰）
     static func requestLine(baseUrl: String, model: String, apiKey: String, system: String, user: String) async -> String? {
-        guard let url = endpoint(baseUrl), let body = payload(url: url, model: model, system: system, user: user, maxTokens: 160) else { return nil }
+        guard let url = endpoint(baseUrl), let body = payload(url: url, model: model, system: system, user: user, maxTokens: 32) else { return nil }
         let req = makeRequest(url: url, apiKey: apiKey, body: body, timeout: 9)
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               let http = resp as? HTTPURLResponse, http.statusCode == 200
@@ -435,7 +538,7 @@ enum PetTalkClient {
             }
         }
         s = s.replacingOccurrences(of: "**", with: "")
-        if s.count > 40 { s = String(s.prefix(40)) + "…" }
+        if s.count > 28 { s = String(s.prefix(28)) + "…" }
         return s.isEmpty ? nil : s
     }
 }
