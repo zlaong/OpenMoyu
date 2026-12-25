@@ -143,11 +143,25 @@ final class FootStatusPlateView: NSView {
     private(set) var items: [PlateItem] = []
     private var uiScale: CGFloat = 1
     private var iconBacking: CGFloat = 2
+    private static let widthDur: CFTimeInterval = 0.30
+    private static let contentDur: CFTimeInterval = 0.24
     private var lastKey: String = ""
+    private let outgoingIconLayer = CALayer()
     private let iconLayer = CALayer()
     private var chipLayers: [CALayer] = []
     private var iconCache: [String: CGImage] = [:]
     private var glyphCache: [String: (CGImage, CGSize)] = [:]
+
+    // 外框宽度平滑伸缩 + 新状态淡入上移
+    private var displayTimer: Timer?
+    private var layoutTarget: NSRect = .zero
+    private var layoutFrom: NSRect = .zero
+    private var layoutStart: CFTimeInterval = 0
+    private var layoutActive = false
+    private var hasLaidOut = false
+    private var contentStart: CFTimeInterval = 0
+    private var contentActive = false
+    private var outgoingVisual: MoodVisual?
 
     /// 干活中且有子任务 → 显示多枚子任务；其余情况只显示单个状态词
     private var showsItems: Bool { currentMood == .working && !items.isEmpty }
@@ -156,6 +170,10 @@ final class FootStatusPlateView: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.masksToBounds = false
+        outgoingIconLayer.contentsGravity = .resize
+        outgoingIconLayer.isOpaque = false
+        outgoingIconLayer.isHidden = true
+        layer?.addSublayer(outgoingIconLayer)
         iconLayer.contentsGravity = .resize
         iconLayer.isOpaque = false
         layer?.addSublayer(iconLayer)
@@ -207,27 +225,72 @@ final class FootStatusPlateView: NSView {
         return ceil(textWidth(vis.label, labelFont(s)) + singleChrome)
     }
 
+    /// 请求把状态牌摆到目标位置：宽度变化时从当前宽度平滑过渡并保持水平居中；首次或缩放时直接落位
+    func setTargetFrame(_ target: NSRect, animated: Bool) {
+        layoutTarget = target
+        if !animated || !hasLaidOut || frame.width < 1 || abs(frame.width - target.width) < 0.35 {
+            frame = target
+            hasLaidOut = true
+            layoutActive = false
+            needsDisplay = true
+            if !contentActive { stopTimer() }
+            return
+        }
+        layoutFrom = frame
+        layoutStart = CACurrentMediaTime()
+        layoutActive = true
+        startTimer()
+    }
+
     /// 更新状态、子任务与视觉；frame 由 PetView 的 layoutPlate 统一摆放
     func apply(mood: Mood, scale s: CGFloat, backing: CGFloat, items newItems: [PlateItem] = []) {
         let itemsKey = newItems.map { "\($0.icon):\($0.label):\($0.stack):\($0.more)" }.joined(separator: ",")
         let key = "\(mood.rawValue)|\(s)|\(backing)|\(itemsKey)"
         guard key != lastKey else { return }
         let first = lastKey.isEmpty
-        let prev = currentMood
+        let oldMood = currentMood
+        let oldItems = items
+        let oldScale = uiScale
+        let oldBacking = iconBacking
+        let oldShowsItems = oldMood == .working && !oldItems.isEmpty
+        let oldItemsKey = oldItems.map { "\($0.icon):\($0.label):\($0.stack):\($0.more)" }.joined(separator: ",")
+        let moodChanged = oldMood != mood
         lastKey = key
         currentMood = mood
         uiScale = s
         iconBacking = backing
         items = newItems
 
+        let modeChanged = oldShowsItems != showsItems
+        let visualTransition = !first && (moodChanged || modeChanged)
+        let chipsChanged = !first && showsItems && (itemsKey != oldItemsKey || moodChanged)
+
+        if visualTransition {
+            outgoingVisual = oldShowsItems ? nil : MoodVisual.of(oldMood)
+            if moodChanged && !oldShowsItems {
+                captureOutgoingIcon(MoodVisual.of(oldMood), scale: oldScale, backing: oldBacking)
+            }
+        } else {
+            outgoingVisual = nil
+        }
+
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        updateLayers()
+        updateLayers(enterChips: chipsChanged)
         CATransaction.commit()
         needsDisplay = true
         syncPulseAnimation()
 
-        guard !first, prev != mood else { return }
+        if visualTransition {
+            contentStart = CACurrentMediaTime()
+            contentActive = true
+            if moodChanged && !showsItems {
+                animateIconEnter(scale: s)
+            }
+            startTimer()
+        }
+
+        guard !first, moodChanged else { return }
         layer?.removeAnimation(forKey: "bump")
         layer?.removeAnimation(forKey: "shake")
         if mood == .error {
@@ -247,15 +310,106 @@ final class FootStatusPlateView: NSView {
         }
     }
 
-    private func updateLayers() {
+    private static func easeInOut(_ t: CGFloat) -> CGFloat {
+        t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2
+    }
+
+    private static func easeOut(_ t: CGFloat) -> CGFloat {
+        1 - pow(1 - t, 3)
+    }
+
+    private func startTimer() {
+        guard displayTimer == nil else { return }
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            self?.tick()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        displayTimer = timer
+    }
+
+    private func stopTimer() {
+        displayTimer?.invalidate()
+        displayTimer = nil
+    }
+
+    private func finishContentTransition() {
+        contentActive = false
+        outgoingVisual = nil
+        outgoingIconLayer.removeAllAnimations()
+        outgoingIconLayer.isHidden = true
+        needsDisplay = true
+    }
+
+    private func tick() {
+        let now = CACurrentMediaTime()
+        var needsDraw = false
+        if layoutActive {
+            let raw = min(1, max(0, CGFloat((now - layoutStart) / Self.widthDur)))
+            let e = Self.easeInOut(raw)
+            let w = layoutFrom.width + (layoutTarget.width - layoutFrom.width) * e
+            frame = NSRect(x: layoutTarget.midX - w / 2, y: layoutTarget.minY, width: w, height: layoutTarget.height)
+            needsDraw = true
+            if raw >= 1 {
+                frame = layoutTarget
+                layoutActive = false
+            }
+        }
+        if contentActive {
+            let raw = (now - contentStart) / Self.contentDur
+            needsDraw = true
+            if raw >= 1 { finishContentTransition() }
+        }
+        if needsDraw { needsDisplay = true }
+        if !layoutActive && !contentActive { stopTimer() }
+    }
+
+    private func captureOutgoingIcon(_ vis: MoodVisual, scale: CGFloat, backing: CGFloat) {
+        guard let img = iconImage(name: vis.icon, color: vis.color, scale: scale, backing: backing) else { return }
+        let size = Self.iconSize * scale
+        outgoingIconLayer.removeAllAnimations()
+        outgoingIconLayer.contents = img
+        outgoingIconLayer.bounds = CGRect(x: 0, y: 0, width: size, height: size)
+        outgoingIconLayer.position = CGPoint(
+            x: (Self.borderW + Self.padLeft) * scale + size / 2,
+            y: (Self.shadowDY + (Self.plateH - Self.iconSize) / 2) * scale + size / 2
+        )
+        outgoingIconLayer.isHidden = false
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1.0
+        fade.toValue = 0.0
+        fade.duration = 0.18
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        fade.fillMode = .forwards
+        fade.isRemovedOnCompletion = false
+        outgoingIconLayer.add(fade, forKey: "fadeOut")
+    }
+
+    private func animateIconEnter(scale s: CGFloat) {
+        iconLayer.removeAnimation(forKey: "enterFade")
+        iconLayer.removeAnimation(forKey: "enterRise")
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0.0
+        fade.toValue = 1.0
+        fade.duration = 0.20
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        iconLayer.add(fade, forKey: "enterFade")
+        let rise = CABasicAnimation(keyPath: "transform.translation.y")
+        rise.fromValue = NSNumber(value: Double(-3 * s))
+        rise.toValue = NSNumber(value: 0.0)
+        rise.duration = 0.24
+        rise.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        iconLayer.add(rise, forKey: "enterRise")
+    }
+
+    private func updateLayers(enterChips: Bool) {
         if showsItems {
             // 多子任务：单状态图标让位给子任务芯片层
             iconLayer.contents = nil
             iconLayer.isHidden = true
             iconLayer.removeAnimation(forKey: "pulse")
-            rebuildChipLayers()
+            rebuildChipLayers(animateEntry: enterChips)
         } else {
-            chipLayers.forEach { $0.removeFromSuperlayer() }
+            chipLayers.forEach(retireChipLayer)
             chipLayers.removeAll()
             iconLayer.isHidden = false
             updateIconContents()
@@ -263,17 +417,37 @@ final class FootStatusPlateView: NSView {
         }
     }
 
-    private func updateIconContents() {
-        let vis = MoodVisual.of(currentMood)
-        let key = "\(vis.icon)|\(uiScale)|\(iconBacking)"
-        if let cached = iconCache[key] {
-            iconLayer.contents = cached
-            return
-        }
-        // 图标尺寸按 uiScale 烘焙，颜色固定（每个状态一张）
-        if let img = PixelIcons.cgImage(name: vis.icon, size: Self.iconSize * uiScale, color: vis.color, backing: iconBacking) {
+    /// 退出中的子任务芯片淡出后再移除，避免状态切换时整排字瞬间消失
+    private func retireChipLayer(_ l: CALayer) {
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = (l.presentation()?.opacity ?? 1.0)
+        fade.toValue = 0.0
+        fade.duration = 0.14
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        fade.fillMode = .forwards
+        fade.isRemovedOnCompletion = false
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        l.opacity = 0
+        CATransaction.commit()
+        l.add(fade, forKey: "fadeOut")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak l] in l?.removeFromSuperlayer() }
+    }
+
+    private func iconImage(name: String, color: NSColor, scale s: CGFloat, backing: CGFloat) -> CGImage? {
+        let key = "\(name)|\(s)|\(backing)"
+        if let cached = iconCache[key] { return cached }
+        if let img = PixelIcons.cgImage(name: name, size: Self.iconSize * s, color: color, backing: backing) {
             if iconCache.count > 40 { iconCache.removeAll() }
             iconCache[key] = img
+            return img
+        }
+        return nil
+    }
+
+    private func updateIconContents() {
+        let vis = MoodVisual.of(currentMood)
+        if let img = iconImage(name: vis.icon, color: vis.color, scale: uiScale, backing: iconBacking) {
             iconLayer.contents = img
         }
     }
@@ -321,8 +495,8 @@ final class FootStatusPlateView: NSView {
     }
 
     /// 照搬旧版头顶气泡的波浪：图标和每一个字各占一层，从左到右依次晚 0.08s 弹起 3px
-    private func rebuildChipLayers() {
-        chipLayers.forEach { $0.removeFromSuperlayer() }
+    private func rebuildChipLayers(animateEntry: Bool) {
+        chipLayers.forEach(retireChipLayer)
         chipLayers.removeAll()
         guard showsItems, let host = layer else { return }
         let s = uiScale
@@ -344,6 +518,15 @@ final class FootStatusPlateView: NSView {
             l.isOpaque = false
             host.addSublayer(l)
             chipLayers.append(l)
+
+            if animateEntry {
+                let fadeIn = CABasicAnimation(keyPath: "opacity")
+                fadeIn.fromValue = 0.0
+                fadeIn.toValue = 1.0
+                fadeIn.duration = 0.18
+                fadeIn.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                l.add(fadeIn, forKey: "enterFade")
+            }
 
             let wave = CAKeyframeAnimation(keyPath: "transform.translation.y")
             let lift = 3 * s
@@ -418,6 +601,12 @@ final class FootStatusPlateView: NSView {
         ctx.saveGState()
         ctx.setAlpha(alpha)
 
+        let now = CACurrentMediaTime()
+        let p: CGFloat = contentActive
+            ? Self.easeOut(CGFloat(min(1, max(0, (now - contentStart) / Self.contentDur))))
+            : 1
+        let oldVis = outgoingVisual ?? vis
+
         let border = Self.borderW * s
         let inset = border / 2
         let shadowDY = Self.shadowDY * s
@@ -429,9 +618,12 @@ final class FootStatusPlateView: NSView {
         hudColor(0x4a3420, 0.26).setFill()
         NSBezierPath(roundedRect: shadowRect, xRadius: radius, yRadius: radius).fill()
 
-        // 纸签底
+        // 纸签底：随新状态淡入混色
         let path = NSBezierPath(roundedRect: plateRect, xRadius: radius, yRadius: radius)
-        (vis.isAlert ? hudColor(0xfff6dc) : hudColor(0xfffaf0)).setFill()
+        let oldFill = oldVis.isAlert ? hudColor(0xfff6dc) : hudColor(0xfffaf0)
+        let newFill = vis.isAlert ? hudColor(0xfff6dc) : hudColor(0xfffaf0)
+        let fill = oldFill.blended(withFraction: p, of: newFill) ?? newFill
+        fill.setFill()
         path.fill()
 
         // 棕边（等你确认 → 琥珀色；离线 → 虚线）
@@ -439,18 +631,32 @@ final class FootStatusPlateView: NSView {
         if currentMood == .offline {
             path.setLineDash([3 * s, 2.5 * s], count: 2, phase: 0)
         }
-        (vis.isAlert ? vis.color : hudColor(0x6b5140)).setStroke()
+        let oldStroke = oldVis.isAlert ? oldVis.color : hudColor(0x6b5140)
+        let newStroke = vis.isAlert ? vis.color : hudColor(0x6b5140)
+        let stroke = oldStroke.blended(withFraction: p, of: newStroke) ?? newStroke
+        stroke.setStroke()
         path.stroke()
 
-        // 单状态词（干活中且有多枚子任务时，由芯片层负责显示）
+        // 单状态词：旧词上移淡出，新词从下方淡入上移；按牌面裁切，配合外框伸缩像卷帘一样露出文字
+        // （干活中且有多枚子任务时由芯片层负责显示）
+        ctx.saveGState()
+        let clipRect = plateRect.insetBy(dx: border, dy: border)
+        NSBezierPath(roundedRect: clipRect, xRadius: max(0, radius - border), yRadius: max(0, radius - border)).addClip()
+        let font = labelFont(s)
+        let tx = (Self.borderW + Self.padLeft + Self.iconSize + Self.iconGap) * s
+        if let out = outgoingVisual, p < 0.999 {
+            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: hudColor(0x6b5140, 1 - p)]
+            let text = out.label as NSString
+            let th = text.size(withAttributes: attrs).height
+            text.draw(at: NSPoint(x: tx, y: plateRect.midY - th / 2 + 2 * s * p), withAttributes: attrs)
+        }
         if !showsItems {
-            let font = labelFont(s)
-            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: hudColor(0x6b5140)]
+            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: hudColor(0x6b5140, p)]
             let text = vis.label as NSString
             let th = text.size(withAttributes: attrs).height
-            let tx = (Self.borderW + Self.padLeft + Self.iconSize + Self.iconGap) * s
-            text.draw(at: NSPoint(x: tx, y: plateRect.midY - th / 2), withAttributes: attrs)
+            text.draw(at: NSPoint(x: tx, y: plateRect.midY - th / 2 - (1 - p) * 3 * s), withAttributes: attrs)
         }
+        ctx.restoreGState()
         ctx.restoreGState()
     }
 

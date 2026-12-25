@@ -102,16 +102,17 @@ final class PetView: NSView {
         speechBubble.uiScale = scale
         let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         plateView.apply(mood: currentMood, scale: scale, backing: backing, items: plateView.items)
-        layoutPlate()
+        layoutPlate(animated: false)
         layoutSpeechBubble()
     }
 
-    /// 脚底状态牌：宽度随状态文字自适应，水平居中，放在脚底下方
-    private func layoutPlate() {
+    /// 脚底状态牌：宽度随状态文字自适应，水平居中，放在脚底下方；状态切换时外框平滑伸缩
+    private func layoutPlate(animated: Bool = true) {
         let s = scale
         let w = plateView.measuredWidth(scale: s)
         let h = FootStatusPlateView.totalHeight * s
-        plateView.frame = NSRect(x: (bounds.width - w) / 2, y: 8 * s, width: w, height: h).integral
+        let target = NSRect(x: (bounds.width - w) / 2, y: 8 * s, width: w, height: h)
+        plateView.setTargetFrame(target, animated: animated)
         plateView.layoutSubtreeIfNeeded()
     }
 
@@ -184,8 +185,10 @@ final class PetView: NSView {
         // 脚底状态牌：只显示状态词 + 小图标
         let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         let prevMood = plateView.currentMood
-        plateView.apply(mood: st.mood, scale: scale, backing: backing, items: plateItems(st))
-        layoutPlate()
+        let prevItems = plateView.items
+        let newItems = plateItems(st)
+        plateView.apply(mood: st.mood, scale: scale, backing: backing, items: newItems)
+        layoutPlate(animated: prevMood != st.mood || prevItems != newItems)
         if prevMood != st.mood, st.mood == .success {
             plateView.playSuccessSparks()
         }
