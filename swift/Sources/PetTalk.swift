@@ -345,7 +345,7 @@ final class PetTalker {
         硬性要求：
         1. 只输出这一句台词本身：不要引号、不要括号动作描写、不要表情符号、不要换行、不要解释。
         2. 要短：10 个字左右，连同标点最多 16 个字，超过就算不合格；只说一个动作，不要罗列两件事，宁短勿长。
-        3. 直接说它接下来要做什么（改什么、查什么、跑什么），可以用「它要…」「先去…」开头，不要照抄原文、不要空泛。
+        3. 直接用动作开头说接下来要做什么，像自己嘀咕一句：比如「查下 auth.ts 的令牌校验」「先跑一遍登录测试」「补一个过期令牌的测试」；不要用「它要…」「它打算…」这种第三人称转述，不要照抄原文、不要空泛。
         4. \(emotionGuidance(emotion))
         """
         var lines: [String] = []
@@ -525,6 +525,20 @@ enum PetTalkClient {
         guard var s = lines.first else { return nil }
         for prefix in ["台词：", "台词:", "回答：", "回答:", "小女仆：", "桌宠：", "花花娘：", "白龙娘：", "猫娘："] {
             if s.hasPrefix(prefix) { s = String(s.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces) }
+        }
+        // 不要"它要… / 它打算…"这种第三人称转述，直接说动作
+        let thirdPerson = ["它要", "它打算", "它准备", "它会", "它想", "它先", "助手要", "助手打算", "助手准备", "助手会", "助手想", "助手"]
+        var stripped = true
+        while stripped {
+            stripped = false
+            for lead in thirdPerson where s.hasPrefix(lead) {
+                let rest = String(s.dropFirst(lead.count)).trimmingCharacters(in: .whitespaces)
+                if rest.count >= 2 {
+                    s = rest
+                    stripped = true
+                    break
+                }
+            }
         }
         let pairs: [(Character, Character)] = [
             ("“", "”"), ("\"", "\""), ("「", "」"), ("『", "』"), ("'", "'"), ("（", "）"), ("(", ")"),
