@@ -101,7 +101,7 @@ final class PetController: NSObject, ObservableObject {
     let T_DWELL: Double = 4.0
     let T_FORCE_AFTER: Double = 3.0
     let T_ATOMIC: Double = 4.5
-    let T_DEDUP: Double = 2.0
+    let T_DEDUP: Double = 8.0
     let T_SKIN_DEBOUNCE: Double = 1.2
 
     let toolNames: [String: String] = [
@@ -664,6 +664,9 @@ final class PetController: NSObject, ObservableObject {
             let activeIds = Set(data.keys)
             let now = nowSec()
             for sid in activeIds {
+                // 5 秒轮询和 SSE 完成事件存在竞态：刚完成不久的会话不要再被过期快照塞回 running，
+                // 否则下一轮会重复触发一次「完成」礼花
+                if let doneAt = doneDedup[sid], now - doneAt < T_DEDUP { continue }
                 running.insert(sid)
                 _ = ensureSig(sid)
                 if !isChildSession(sid) && sessionGoal[sid] == nil { refreshGoalSoon(sid) }
@@ -825,6 +828,7 @@ final class PetController: NSObject, ObservableObject {
             running.insert(sid)
             let s = ensureSig(sid)
             if !wasRunning {
+                doneDedup.removeValue(forKey: sid)
                 s.startedAt = now
                 s.openTools.removeAll()
                 s.toolOpen = 0

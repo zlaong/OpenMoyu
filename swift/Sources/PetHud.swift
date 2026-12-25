@@ -908,15 +908,15 @@ final class ConfettiEmitter {
         }
 
         func attach(_ box: CALayer, duration: Double) {
+            // 终态写进模型层：透明度模型值已是 0，动画结束后即使清理回调被耽误或被新一次礼花打断，也不会残留可见图层
             let fade = CAKeyframeAnimation(keyPath: "opacity")
             fade.values = [1, 1, 0.85, 0]
             fade.keyTimes = [0, 0.6, 0.82, 1]
             fade.duration = duration
-            fade.fillMode = .forwards
-            fade.isRemovedOnCompletion = false
             box.add(fade, forKey: "fade")
             DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.12) { [weak self, weak box] in
                 guard let self, self.sparksGeneration == gen else { return }
+                box?.sublayers?.forEach { $0.removeAllAnimations() }
                 box?.removeAllAnimations()
                 box?.isHidden = true
             }
@@ -959,11 +959,12 @@ final class ConfettiEmitter {
             CATransaction.setDisableActions(true)
             box.removeAllAnimations()
             piece?.removeAllAnimations()
+            let flyPoints = path(origin: origin, angleDeg: angle, speed: speed, gravity: gravity, duration: duration, wobble: 0, phase: 0)
             box.isHidden = false
-            box.opacity = 1
+            box.opacity = 0
             box.transform = CATransform3DIdentity
             box.bounds = CGRect(origin: .zero, size: size)
-            box.position = origin
+            box.position = flyPoints.last ?? origin
             piece?.bounds = box.bounds
             piece?.position = CGPoint(x: size.width / 2, y: size.height / 2)
             piece?.backgroundColor = colors[i % colors.count].cgColor
@@ -971,19 +972,15 @@ final class ConfettiEmitter {
             CATransaction.commit()
 
             let fly = CAKeyframeAnimation(keyPath: "position")
-            fly.values = path(origin: origin, angleDeg: angle, speed: speed, gravity: gravity, duration: duration, wobble: 0, phase: 0).map { NSValue(point: $0) }
+            fly.values = flyPoints.map { NSValue(point: $0) }
             fly.duration = duration
             fly.timingFunction = CAMediaTimingFunction(name: .linear)
-            fly.fillMode = .forwards
-            fly.isRemovedOnCompletion = false
             box.add(fly, forKey: "fly")
 
             let spin = CABasicAnimation(keyPath: "transform.rotation.z")
             spin.fromValue = 0.0
             spin.toValue = Double(rnd(-5.5, 5.5))
             spin.duration = duration
-            spin.fillMode = .forwards
-            spin.isRemovedOnCompletion = false
             box.add(spin, forKey: "spin")
 
             let flutter = CAKeyframeAnimation(keyPath: "transform.scale.x")
@@ -1013,11 +1010,12 @@ final class ConfettiEmitter {
             CATransaction.setDisableActions(true)
             box.removeAllAnimations()
             rib?.removeAllAnimations()
+            let flyPoints = path(origin: origin, angleDeg: angle, speed: speed, gravity: gravity, duration: duration, wobble: 5 * s, phase: phase)
             box.isHidden = false
-            box.opacity = 1
+            box.opacity = 0
             box.transform = CATransform3DIdentity
             box.bounds = CGRect(x: 0, y: 0, width: w, height: h)
-            box.position = origin
+            box.position = flyPoints.last ?? origin
             let p = CGMutablePath()
             let steps = 12
             for k in 0...steps {
@@ -1036,19 +1034,15 @@ final class ConfettiEmitter {
             CATransaction.commit()
 
             let fly = CAKeyframeAnimation(keyPath: "position")
-            fly.values = path(origin: origin, angleDeg: angle, speed: speed, gravity: gravity, duration: duration, wobble: 5 * s, phase: phase).map { NSValue(point: $0) }
+            fly.values = flyPoints.map { NSValue(point: $0) }
             fly.duration = duration
             fly.timingFunction = CAMediaTimingFunction(name: .linear)
-            fly.fillMode = .forwards
-            fly.isRemovedOnCompletion = false
             box.add(fly, forKey: "fly")
 
             let twirl = CABasicAnimation(keyPath: "transform.rotation.z")
             twirl.fromValue = 0.0
             twirl.toValue = Double(rnd(-3.4, 3.4))
             twirl.duration = duration
-            twirl.fillMode = .forwards
-            twirl.isRemovedOnCompletion = false
             box.add(twirl, forKey: "twirl")
 
             let twist = CAKeyframeAnimation(keyPath: "transform.scale.x")
