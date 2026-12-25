@@ -43,6 +43,15 @@ final class PetController: NSObject, ObservableObject {
         return target
     }()
 
+    let usageURL: URL = {
+        let base = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support", isDirectory: true)
+        let dir = base.appendingPathComponent("OpenMoyu", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("usage.json")
+    }()
+    var talkUsageDays: [String: TalkUsageTotals] = [:]
+
     // UI
     var statusItem: NSStatusItem?
     var menuBarFrame = false
@@ -182,6 +191,7 @@ final class PetController: NSObject, ObservableObject {
     func start(launchedAtLogin: Bool = false) {
         loadManifest()
         loadConfig()
+        loadUsage()
         effectiveSkinId = config.skinMode == "fixed" ? config.skinId : "deepseek"
         // 登录自启时不露桌宠（视同休眠退场），等 OpenCode 有活跃消息时自动唤醒
         if launchedAtLogin { autoHidden = true }
@@ -209,6 +219,9 @@ final class PetController: NSObject, ObservableObject {
             guard let self else { return }
             self.speechLine = line
             self.publishState(force: true)
+        }
+        talker.onUsage = { [weak self] model, usage in
+            self?.recordTalkUsage(model: model, usage: usage)
         }
 
         tickTimer = Timer.scheduledTimer(timeInterval: T_TICK, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
@@ -1916,6 +1929,88 @@ final class PetController: NSObject, ObservableObject {
         updateSettingsSnapshot()
     }
 
+    func setSayPrices(input: Double, output: Double, cache: Double) {
+        config.sayPriceInput = max(0, input)
+        config.sayPriceOutput = max(0, output)
+        config.sayPriceCache = max(0, cache)
+        saveConfig()
+        updateSettingsSnapshot()
+    }
+
+    // MARK: - 桌宠说话 token 统计（仅统计桌宠自身请求，仅存本机）
+
+    private static let usageDayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    func usageDayKey(_ date: Date = Date()) -> String {
+        Self.usageDayFormatter.string(from: date)
+    }
+
+    func loadUsage() {
+        if let data = try? Data(contentsOf: usageURL),
+           let days = try? JSONDecoder().decode([String: TalkUsageTotals].self, from: data) {
+            talkUsageDays = days
+        } else {
+            talkUsageDays = [:]
+        }
+    }
+
+    func saveUsage() {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? enc.encode(talkUsageDays) {
+            try? data.write(to: usageURL, options: .atomic)
+        }
+    }
+
+    func recordTalkUsage(model: String, usage: TalkUsage) {
+        let key = usageDayKey()
+        var totals = talkUsageDays[key] ?? TalkUsageTotals()
+        totals.calls += 1
+        totals.inputTokens += max(0, usage.inputTokens)
+        totals.outputTokens += max(0, usage.outputTokens)
+        totals.cachedTokens += max(0, usage.cachedTokens)
+        talkUsageDays[key] = totals
+        saveUsage()
+        updateSettingsSnapshot()
+    }
+
+    func clearTalkUsage() {
+        talkUsageDays = [:]
+        saveUsage()
+        updateSettingsSnapshot()
+    }
+
+    func talkUsageSummary() -> TalkUsageSummary {
+        let today = Date()
+        let todayKey = usageDayKey(today)
+        var weekKeys = Set<String>()
+        for offset in 0..<7 {
+            if let d = Calendar.current.date(byAdding: .day, value: -offset, to: today) {
+                weekKeys.insert(usageDayKey(d))
+            }
+        }
+        var summary = TalkUsageSummary()
+        for (key, totals) in talkUsageDays {
+            Self.addUsage(totals, into: &summary.all)
+            if weekKeys.contains(key) { Self.addUsage(totals, into: &summary.week) }
+            if key == todayKey { Self.addUsage(totals, into: &summary.today) }
+        }
+        return summary
+    }
+
+    private static func addUsage(_ src: TalkUsageTotals, into dst: inout TalkUsageTotals) {
+        dst.calls += src.calls
+        dst.inputTokens += src.inputTokens
+        dst.outputTokens += src.outputTokens
+        dst.cachedTokens += src.cachedTokens
+    }
+
     func applySayConfig(baseUrl: String, model: String, apiKey: String) {
         let url = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         let m = model.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2047,6 +2142,10 @@ final class PetController: NSObject, ObservableObject {
         snap.sayModel = config.sayModel
         snap.sayApiKey = config.sayApiKey
         snap.sayCadence = config.sayCadence
+        snap.sayPriceInput = config.sayPriceInput
+        snap.sayPriceOutput = config.sayPriceOutput
+        snap.sayPriceCache = config.sayPriceCache
+        snap.talkUsage = talkUsageSummary()
         snap.petVisible = config.petVisible && !autoHidden
         snap.alwaysOnTop = config.alwaysOnTop
         snap.loginAtStartup = isLoginAtStartup()

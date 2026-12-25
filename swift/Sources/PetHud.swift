@@ -660,44 +660,153 @@ final class FootStatusPlateView: NSView {
         ctx.restoreGState()
     }
 
-    /// 「搞定啦」：脚边向上迸出小彩纸
+    /// 「搞定啦」：从状态牌左右两侧喷出彩色碎屑和彩带
     func playSuccessSparks() {
         guard bounds.width > 1, let host = layer else { return }
         let s = uiScale
-        let colors: [NSColor] = [hudColor(0x7dff8a), hudColor(0xffd23f), hudColor(0xff6b8b), hudColor(0x7ee8ff), hudColor(0xc4a8ff)]
-        let center = CGPoint(x: bounds.midX, y: bounds.midY)
-        for i in 0..<8 {
-            let ang = (-90 + (CGFloat(i) - 3.5) * 24) * .pi / 180
-            let dist = (24 + CGFloat.random(in: 0...18)) * s
-            let dx = cos(ang) * dist
-            let dy = sin(ang) * dist
-            let spark = CALayer()
-            spark.bounds = CGRect(x: 0, y: 0, width: 4 * s, height: 4 * s)
-            spark.position = center
-            spark.backgroundColor = colors[i % colors.count].cgColor
-            spark.cornerRadius = 1 * s
-            spark.opacity = 0
-            host.addSublayer(spark)
+        let colors: [NSColor] = [
+            hudColor(0x7dff8a), hudColor(0xffd23f), hudColor(0xff6b8b),
+            hudColor(0x7ee8ff), hudColor(0xc4a8ff), hudColor(0xffa45c),
+        ]
+        let plateW = max(bounds.width, layoutTarget.width)
+        let originY = (Self.shadowDY + Self.plateH * 0.72) * s
+        let leftX = max(12 * s, plateW * 0.16)
+        let rightX = plateW - leftX
 
-            let move = CABasicAnimation(keyPath: "position")
-            move.fromValue = NSValue(point: center)
-            move.toValue = NSValue(point: CGPoint(x: center.x + dx, y: center.y + dy))
-            let fade = CABasicAnimation(keyPath: "opacity")
-            fade.fromValue = 1.0
-            fade.toValue = 0.0
-            let scale = CABasicAnimation(keyPath: "transform.scale")
-            scale.fromValue = 1.0
-            scale.toValue = 0.35
-            let g = CAAnimationGroup()
-            g.animations = [move, fade, scale]
-            g.duration = 0.7
-            g.beginTime = CACurrentMediaTime() + Double(i) * 0.012
-            g.fillMode = .backwards
-            g.timingFunction = CAMediaTimingFunction(controlPoints: 0.15, 0.7, 0.35, 1)
-            spark.add(g, forKey: "spark")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.85 + Double(i) * 0.012) { [weak spark] in
-                spark?.removeFromSuperlayer()
+        func rnd(_ a: CGFloat, _ b: CGFloat) -> CGFloat { CGFloat.random(in: a...b) }
+
+        /// 抛物线轨迹：起始向上向外喷，随后受重力落下
+        func path(origin: CGPoint, angleDeg: CGFloat, speed: CGFloat, gravity: CGFloat, duration: Double, wobble: CGFloat, phase: CGFloat) -> [CGPoint] {
+            let a = angleDeg * .pi / 180
+            let vx = cos(a) * speed
+            let vy = sin(a) * speed
+            let steps = 18
+            var pts: [CGPoint] = []
+            for k in 0...steps {
+                let t = CGFloat(k) / CGFloat(steps) * CGFloat(duration)
+                let x = origin.x + vx * t + sin(CGFloat(k) * 0.85 + phase) * wobble * min(1, t)
+                let y = origin.y + vy * t - 0.5 * gravity * t * t
+                pts.append(CGPoint(x: x, y: y))
             }
+            return pts
+        }
+
+        func attach(_ box: CALayer, duration: Double) {
+            let fade = CAKeyframeAnimation(keyPath: "opacity")
+            fade.values = [1, 1, 0.85, 0]
+            fade.keyTimes = [0, 0.6, 0.82, 1]
+            fade.duration = duration
+            fade.fillMode = .forwards
+            fade.isRemovedOnCompletion = false
+            box.add(fade, forKey: "fade")
+            DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.12) { [weak box] in
+                box?.removeFromSuperlayer()
+            }
+        }
+
+        // 彩色碎屑：小方片 / 圆片，边飞边翻转
+        for i in 0..<24 {
+            let fromLeft = i % 2 == 0
+            let origin = CGPoint(x: fromLeft ? leftX : rightX, y: originY)
+            let angle = fromLeft ? rnd(76, 128) : rnd(52, 104)
+            let speed = rnd(210, 370) * s
+            let gravity = rnd(420, 540) * s
+            let duration = Double(rnd(0.95, 1.35))
+            let size = CGSize(width: rnd(4.2, 7.2) * s, height: rnd(3.2, 6.4) * s)
+            let box = CALayer()
+            box.bounds = CGRect(origin: .zero, size: size)
+            box.position = origin
+            host.addSublayer(box)
+
+            let piece = CALayer()
+            piece.bounds = box.bounds
+            piece.position = CGPoint(x: size.width / 2, y: size.height / 2)
+            piece.backgroundColor = colors[i % colors.count].cgColor
+            piece.cornerRadius = (i % 4 == 0) ? min(size.width, size.height) / 2 : 1.1 * s
+            box.addSublayer(piece)
+
+            let fly = CAKeyframeAnimation(keyPath: "position")
+            fly.values = path(origin: origin, angleDeg: angle, speed: speed, gravity: gravity, duration: duration, wobble: 0, phase: 0).map { NSValue(point: $0) }
+            fly.duration = duration
+            fly.timingFunction = CAMediaTimingFunction(name: .linear)
+            fly.fillMode = .forwards
+            fly.isRemovedOnCompletion = false
+            box.add(fly, forKey: "fly")
+
+            let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+            spin.fromValue = 0.0
+            spin.toValue = Double(rnd(-5.5, 5.5))
+            spin.duration = duration
+            spin.fillMode = .forwards
+            spin.isRemovedOnCompletion = false
+            box.add(spin, forKey: "spin")
+
+            let flutter = CAKeyframeAnimation(keyPath: "transform.scale.x")
+            flutter.values = [1.0, 0.3, 1.0, 0.45, 1.0]
+            flutter.duration = Double(rnd(0.22, 0.4))
+            flutter.repeatCount = .infinity
+            piece.add(flutter, forKey: "flutter")
+
+            attach(box, duration: duration)
+        }
+
+        // 彩带：弯曲细条，更轻更慢，边扭转边飘落
+        for i in 0..<7 {
+            let fromLeft = i % 2 == 0
+            let origin = CGPoint(x: fromLeft ? leftX : rightX, y: originY)
+            let angle = fromLeft ? rnd(74, 118) : rnd(62, 106)
+            let speed = rnd(260, 410) * s
+            let gravity = rnd(300, 390) * s
+            let duration = Double(rnd(1.25, 1.75))
+            let w = 10 * s
+            let h = rnd(17, 27) * s
+            let phase = rnd(0, 6.28)
+            let box = CALayer()
+            box.bounds = CGRect(x: 0, y: 0, width: w, height: h)
+            box.position = origin
+            host.addSublayer(box)
+
+            let rib = CAShapeLayer()
+            rib.frame = box.bounds
+            let p = CGMutablePath()
+            let steps = 12
+            for k in 0...steps {
+                let t = CGFloat(k) / CGFloat(steps)
+                let x = w / 2 + sin(t * .pi * 2.4 + phase) * w * 0.32
+                let y = t * h
+                if k == 0 { p.move(to: CGPoint(x: x, y: y)) } else { p.addLine(to: CGPoint(x: x, y: y)) }
+            }
+            rib.path = p
+            rib.fillColor = nil
+            rib.strokeColor = colors[(i + 2) % colors.count].cgColor
+            rib.lineWidth = rnd(2.8, 3.8) * s
+            rib.lineCap = .round
+            rib.lineJoin = .round
+            box.addSublayer(rib)
+
+            let fly = CAKeyframeAnimation(keyPath: "position")
+            fly.values = path(origin: origin, angleDeg: angle, speed: speed, gravity: gravity, duration: duration, wobble: 5 * s, phase: phase).map { NSValue(point: $0) }
+            fly.duration = duration
+            fly.timingFunction = CAMediaTimingFunction(name: .linear)
+            fly.fillMode = .forwards
+            fly.isRemovedOnCompletion = false
+            box.add(fly, forKey: "fly")
+
+            let twirl = CABasicAnimation(keyPath: "transform.rotation.z")
+            twirl.fromValue = 0.0
+            twirl.toValue = Double(rnd(-3.4, 3.4))
+            twirl.duration = duration
+            twirl.fillMode = .forwards
+            twirl.isRemovedOnCompletion = false
+            box.add(twirl, forKey: "twirl")
+
+            let twist = CAKeyframeAnimation(keyPath: "transform.scale.x")
+            twist.values = [1.0, 0.25, 0.85, 0.35, 1.0]
+            twist.duration = Double(rnd(0.32, 0.5))
+            twist.repeatCount = .infinity
+            rib.add(twist, forKey: "twist")
+
+            attach(box, duration: duration)
         }
     }
 }

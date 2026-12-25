@@ -106,14 +106,15 @@ struct SettingsView: View {
     @ObservedObject var store: SettingsStore
 
     enum Tab: String, CaseIterable, Identifiable {
-        case general, character, pet, connection, about
+        case general, character, pet, model, connection, about
         var id: String { rawValue }
 
         var title: String {
             switch self {
             case .general: return "常规"
             case .character: return "角色"
-            case .pet: return "桌宠"
+            case .pet: return "桌宠界面"
+            case .model: return "桌宠模型"
             case .connection: return "OpenCode 服务"
             case .about: return "关于"
             }
@@ -122,7 +123,8 @@ struct SettingsView: View {
             switch self {
             case .general: return "系统行为与维护操作"
             case .character: return "选一个喜欢的 AI 娘，点动作预览看看她会做什么"
-            case .pet: return "调整桌宠大小、气泡、说话和空闲休眠"
+            case .pet: return "调整桌宠大小、气泡、光晕和空闲休眠"
+            case .model: return "桌宠说话的模型配置与 token 消耗"
             case .connection: return "连接本机或远程的 OpenCode 后台服务"
             case .about: return "版本信息与素材署名"
             }
@@ -132,6 +134,7 @@ struct SettingsView: View {
             case .general: return "gearshape.fill"
             case .character: return "sparkles"
             case .pet: return "pawprint.fill"
+            case .model: return "cpu"
             case .connection: return "bolt.horizontal.circle.fill"
             case .about: return "info.circle.fill"
             }
@@ -155,6 +158,12 @@ struct SettingsView: View {
     @State private var sayKeyText: String = ""
     @State private var sayMessage: String = ""
     @State private var sayOK: Bool = false
+    @State private var usageRange: String = "today"
+    @State private var priceInputText: String = ""
+    @State private var priceOutputText: String = ""
+    @State private var priceCacheText: String = ""
+    @State private var priceMessage: String = ""
+    @State private var showClearUsageConfirm: Bool = false
     @State private var hoveredTab: Tab?
     @State private var selectedActionKey: String = "idle"
     @State private var previewToken: Int = 0
@@ -200,6 +209,9 @@ struct SettingsView: View {
             sayUrlText = app.settingsSnapshot.sayBaseUrl
             sayModelText = app.settingsSnapshot.sayModel
             sayKeyText = app.settingsSnapshot.sayApiKey
+            priceInputText = fmtPrice(app.settingsSnapshot.sayPriceInput)
+            priceOutputText = fmtPrice(app.settingsSnapshot.sayPriceOutput)
+            priceCacheText = fmtPrice(app.settingsSnapshot.sayPriceCache)
         }
     }
 
@@ -355,6 +367,8 @@ struct SettingsView: View {
             characterPane
         case .pet:
             petPane
+        case .model:
+            modelPane
         case .connection:
             connectionPane
         case .about:
@@ -762,89 +776,6 @@ struct SettingsView: View {
             }
         }
 
-        card(title: "桌宠说话", note: snap.sayEnabled ? (snap.sayApiKey.isEmpty ? "待填密钥" : "已开启") : "已关闭") {
-            VStack(alignment: .leading, spacing: 10) {
-                settingRow("让她根据任务说两句", detail: "只在开工、卡住、等确认、拖太久、完成、出错这些时刻开口；关闭或没填密钥时完全不启用，也不会发任何请求。") {
-                    Toggle("", isOn: Binding(
-                        get: { snap.sayEnabled },
-                        set: { on in
-                            if on { app.applySayConfig(baseUrl: sayUrlText, model: sayModelText, apiKey: sayKeyText) }
-                            app.setSayEnabled(on)
-                        }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .tint(green)
-                    .controlSize(.small)
-                }
-                rowDivider
-                VStack(alignment: .leading, spacing: 5) {
-                    fieldLabel("服务地址")
-                    acTextField("https://…/compatible-mode/v1", text: $sayUrlText)
-                }
-                VStack(alignment: .leading, spacing: 5) {
-                    fieldLabel("模型")
-                    acTextField("deepseek-v4.1-flash-1214", text: $sayModelText)
-                }
-                VStack(alignment: .leading, spacing: 5) {
-                    fieldLabel("密钥")
-                    acSecureField("只保存在这台电脑的 OpenMoyu 配置里", text: $sayKeyText)
-                }
-                HStack(spacing: 6) {
-                    ForEach([("quiet", "安静"), ("normal", "正常"), ("chatty", "多话")], id: \.0) { item in
-                        let selected = snap.sayCadence == item.0
-                        Button {
-                            app.setSayCadence(item.0)
-                        } label: {
-                            Text(item.1)
-                                .font(.system(size: 11.5, weight: selected ? .heavy : .semibold))
-                                .foregroundColor(selected ? Color(hex: "#3d8a63") : brown2)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 7)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .fill(selected ? Color(hex: "#eaf7ee") : Color(hex: "#fffefb"))
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .strokeBorder(selected ? Color(hex: "#7ac97f") : line, lineWidth: selected ? 2 : 1.5)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                HStack(spacing: 8) {
-                    primaryButton("保存并应用") {
-                        sayMessage = ""
-                        app.applySayConfig(baseUrl: sayUrlText, model: sayModelText, apiKey: sayKeyText)
-                    }
-                    softButton("测试一下") {
-                        let url = sayUrlText
-                        let model = sayModelText
-                        let key = sayKeyText
-                        sayMessage = "测试中…"
-                        sayOK = false
-                        Task { @MainActor in
-                            let msg = await app.testSay(baseUrl: url, model: model, apiKey: key)
-                            sayMessage = msg
-                            sayOK = msg.hasPrefix("连接成功")
-                        }
-                    }
-                    Spacer(minLength: 0)
-                }
-                if !sayMessage.isEmpty {
-                    Text(sayMessage)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(sayOK ? greenDark : Color(hex: "#c56a58"))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Text("默认用百炼的 DeepSeek Flash（和 OpenCode 起标题是同一个模型）。正常节奏：两句话至少隔 45 秒，5 分钟内最多 3 句。")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(brown2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-
         card(title: "轮廓光晕", note: snap.glowIntensity <= 0.01 ? "关闭" : "\(Int((snap.glowIntensity * 100).rounded()))%") {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 12) {
@@ -912,6 +843,244 @@ struct SettingsView: View {
                 softButton("回到默认位置") { app.resetPosition() }
             }
         }
+    }
+
+    // MARK: 桌宠模型
+
+    private var currentUsage: TalkUsageTotals {
+        switch usageRange {
+        case "week": return snap.talkUsage.week
+        case "all": return snap.talkUsage.all
+        default: return snap.talkUsage.today
+        }
+    }
+
+    private var currentCost: Double {
+        let t = currentUsage
+        let cached = min(t.cachedTokens, t.inputTokens)
+        let uncached = max(0, t.inputTokens - cached)
+        return (Double(uncached) * snap.sayPriceInput + Double(cached) * snap.sayPriceCache + Double(t.outputTokens) * snap.sayPriceOutput) / 1_000_000
+    }
+
+    @ViewBuilder
+    private var modelPane: some View {
+        card(title: "桌宠说话", note: snap.sayEnabled ? (snap.sayApiKey.isEmpty ? "待填密钥" : "已开启") : "已关闭") {
+            VStack(alignment: .leading, spacing: 10) {
+                settingRow("让她根据任务说两句", detail: "只在开工、卡住、等确认、拖太久、完成、出错这些时刻开口；关闭或没填密钥时完全不启用，也不会发任何请求。") {
+                    Toggle("", isOn: Binding(
+                        get: { snap.sayEnabled },
+                        set: { on in
+                            if on { app.applySayConfig(baseUrl: sayUrlText, model: sayModelText, apiKey: sayKeyText) }
+                            app.setSayEnabled(on)
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(green)
+                    .controlSize(.small)
+                }
+                rowDivider
+                VStack(alignment: .leading, spacing: 5) {
+                    fieldLabel("服务地址")
+                    acTextField("https://…/compatible-mode/v1", text: $sayUrlText)
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    fieldLabel("模型")
+                    acTextField("deepseek-v4.1-flash-1214", text: $sayModelText)
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    fieldLabel("密钥")
+                    acSecureField("只保存在这台电脑的 OpenMoyu 配置里", text: $sayKeyText)
+                }
+                HStack(spacing: 6) {
+                    ForEach([("quiet", "安静"), ("normal", "正常"), ("chatty", "多话")], id: \.0) { item in
+                        let selected = snap.sayCadence == item.0
+                        segmentButton(item.1, selected: selected) {
+                            app.setSayCadence(item.0)
+                        }
+                    }
+                }
+                HStack(spacing: 8) {
+                    primaryButton("保存并应用") {
+                        sayMessage = ""
+                        app.applySayConfig(baseUrl: sayUrlText, model: sayModelText, apiKey: sayKeyText)
+                    }
+                    softButton("测试一下") {
+                        let url = sayUrlText
+                        let model = sayModelText
+                        let key = sayKeyText
+                        sayMessage = "测试中…"
+                        sayOK = false
+                        Task { @MainActor in
+                            let msg = await app.testSay(baseUrl: url, model: model, apiKey: key)
+                            sayMessage = msg
+                            sayOK = msg.hasPrefix("连接成功")
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                if !sayMessage.isEmpty {
+                    Text(sayMessage)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(sayOK ? greenDark : Color(hex: "#c56a58"))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text("默认用百炼的 DeepSeek Flash（和 OpenCode 起标题是同一个模型）。正常节奏：两句话至少隔 45 秒，5 分钟内最多 3 句。")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(brown2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+
+        card(title: "Token 消耗", note: usageRangeTitle) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    ForEach([("today", "今日"), ("week", "近 7 天"), ("all", "全部")], id: \.0) { item in
+                        segmentButton(item.1, selected: usageRange == item.0) {
+                            usageRange = item.0
+                        }
+                    }
+                }
+                HStack(spacing: 8) {
+                    statTile("调用次数", fmtTokens(currentUsage.calls))
+                    statTile("输入 token", fmtTokens(currentUsage.inputTokens))
+                    statTile("输出 token", fmtTokens(currentUsage.outputTokens))
+                    statTile("缓存命中", fmtTokens(currentUsage.cachedTokens))
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("合计 \(fmtTokens(currentUsage.inputTokens + currentUsage.outputTokens)) tokens")
+                        .font(.system(size: 12.5, weight: .heavy))
+                        .foregroundColor(brown)
+                    Spacer(minLength: 0)
+                    Text("估算花费 \(fmtCost(currentCost))")
+                        .font(.system(size: 13, weight: .heavy))
+                        .foregroundColor(greenDark)
+                }
+                HStack(alignment: .center, spacing: 10) {
+                    Text("只统计桌宠说话自身的请求；花费按下方单价估算，仅供参考。")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(brown2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    dangerButton("清空统计") { showClearUsageConfirm = true }
+                }
+            }
+        }
+        .alert("清空 Token 统计？", isPresented: $showClearUsageConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("清空", role: .destructive) { app.clearTalkUsage() }
+        } message: {
+            Text("会清空今日、近 7 天和全部的历史消耗记录，无法恢复。")
+        }
+
+        card(title: "单价设置", note: "元 / 百万 token") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    priceField("输入", text: $priceInputText)
+                    priceField("输出", text: $priceOutputText)
+                    priceField("缓存命中", text: $priceCacheText)
+                }
+                HStack(spacing: 8) {
+                    primaryButton("保存单价") {
+                        guard let a = parsePrice(priceInputText), let b = parsePrice(priceOutputText), let c = parsePrice(priceCacheText) else {
+                            priceMessage = "请输入不小于 0 的数字"
+                            return
+                        }
+                        app.setSayPrices(input: a, output: b, cache: c)
+                        priceInputText = fmtPrice(a)
+                        priceOutputText = fmtPrice(b)
+                        priceCacheText = fmtPrice(c)
+                        priceMessage = "已保存，花费估算已更新"
+                    }
+                    if !priceMessage.isEmpty {
+                        Text(priceMessage)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(priceMessage.hasPrefix("已保存") ? greenDark : Color(hex: "#c56a58"))
+                    }
+                    Spacer(minLength: 0)
+                }
+                Text("默认按 DeepSeek-V4.1-Flash 忙时价预填：输入 2、输出 8、缓存命中 0.04；闲时价或换模型后可按账单自行修改。")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(brown2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var usageRangeTitle: String {
+        switch usageRange {
+        case "week": return "近 7 天"
+        case "all": return "全部"
+        default: return "今日"
+        }
+    }
+
+    private func segmentButton(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11.5, weight: selected ? .heavy : .semibold))
+                .foregroundColor(selected ? Color(hex: "#3d8a63") : brown2)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 7)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(selected ? Color(hex: "#eaf7ee") : Color(hex: "#fffefb"))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(selected ? Color(hex: "#7ac97f") : line, lineWidth: selected ? 2 : 1.5)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func statTile(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.system(size: 10, weight: .bold))
+                .foregroundColor(brown2)
+            Text(value)
+                .font(.system(size: 14, weight: .heavy).monospacedDigit())
+                .foregroundColor(brown)
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color(hex: "#fffefb")))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(line, lineWidth: 1.5))
+    }
+
+    private func priceField(_ title: String, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            fieldLabel(title)
+            acTextField("0", text: text)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func fmtPrice(_ v: Double) -> String {
+        if v == v.rounded() { return String(format: "%.0f", v) }
+        return String(format: "%g", v)
+    }
+
+    private func parsePrice(_ text: String) -> Double? {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: "")
+        guard let v = Double(t), v >= 0, v.isFinite else { return nil }
+        return v
+    }
+
+    private func fmtTokens(_ n: Int) -> String {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        return f.string(from: NSNumber(value: n)) ?? "\(n)"
+    }
+
+    private func fmtCost(_ v: Double) -> String {
+        if v <= 0 { return "¥0.00" }
+        if v < 0.01 { return String(format: "¥%.4f", v) }
+        return String(format: "¥%.2f", v)
     }
 
     // MARK: OpenCode 服务
@@ -1061,6 +1230,8 @@ struct SettingsView: View {
         case "桌宠大小": return "arrow.up.left.and.arrow.down.right"
         case "气泡透明度": return "bubble.left.fill"
         case "桌宠说话": return "bubble.left.and.bubble.right.fill"
+        case "Token 消耗": return "chart.bar.fill"
+        case "单价设置": return "yensign.circle.fill"
         case "空闲休眠": return "moon.zzz.fill"
         case "显示与位置": return "eye.fill"
         case "连接方式": return "network"

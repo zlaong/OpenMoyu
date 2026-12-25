@@ -79,6 +79,8 @@ final class PetTalker {
     var configProvider: (() -> TalkConfig)?
     var snapshotProvider: (() -> SpeechSnapshot?)?
     var onLine: ((SpeechLine) -> Void)?
+    /// 每次真正发出并拿到用量的请求回调（模型名 + token 用量），供本地统计
+    var onUsage: ((String, TalkUsage) -> Void)?
 
     private var seq = 0
     private var lastMood: Mood?
@@ -234,17 +236,19 @@ final class PetTalker {
 
         seq += 1
         let id = seq
+        let modelName = cfg.model
         let (system, user) = PetTalker.buildPrompt(kind: kind, snap: snap, emotion: emotion)
         inFlight += 1
         // URLSession 的 async 请求本身不占主线程，这里直接挂在主 actor 的 Task 上，回来再更新状态
         Task { [weak self] in
-            let text = await PetTalkClient.requestLine(
+            let result = await PetTalkClient.requestLine(
                 baseUrl: cfg.baseUrl, model: cfg.model, apiKey: cfg.apiKey,
                 system: system, user: user
             )
             guard let self else { return }
             self.inFlight = max(0, self.inFlight - 1)
-            guard let text else { return }
+            if let usage = result.usage { self.onUsage?(modelName, usage) }
+            guard let text = result.line else { return }
             guard let cur = self.configProvider?(), cur.active else { return }
             self.onLine?(SpeechLine(id: id, text: text, emotion: emotion))
         }
@@ -320,18 +324,20 @@ final class PetTalker {
         let runKey = snap.map { "\($0.sessionId)|\(Int($0.runStartedAt))" } ?? ""
         planSpokenRunKey = runKey
         let excerpt = reasoning.count > 900 ? String(reasoning.suffix(900)) : reasoning
+        let modelName = cfg.model
         let (system, user) = PetTalker.buildPlanPrompt(reasoning: excerpt, snap: snap, emotion: .normal)
         seq += 1
         let id = seq
         inFlight += 1
         Task { [weak self] in
-            let line = await PetTalkClient.requestLine(
+            let result = await PetTalkClient.requestLine(
                 baseUrl: cfg.baseUrl, model: cfg.model, apiKey: cfg.apiKey,
                 system: system, user: user
             )
             guard let self else { return }
             self.inFlight = max(0, self.inFlight - 1)
-            guard let line, let cur = self.configProvider?(), cur.active else { return }
+            if let usage = result.usage { self.onUsage?(modelName, usage) }
+            guard let line = result.line, let cur = self.configProvider?(), cur.active else { return }
             self.onLine?(SpeechLine(id: id, text: line, emotion: .normal))
         }
     }
@@ -466,23 +472,50 @@ enum PetTalkClient {
         return req
     }
 
-    private static func parseContent(_ data: Data) -> String? {
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let choices = obj["choices"] as? [[String: Any]],
+    private static func parseContent(_ obj: [String: Any]) -> String? {
+        guard let choices = obj["choices"] as? [[String: Any]],
               let msg = choices.first?["message"] as? [String: Any],
               let content = msg["content"] as? String
         else { return nil }
         return clean(content)
     }
 
+    private static func parseContent(_ data: Data) -> String? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return parseContent(obj)
+    }
+
+    private static func intValue(_ value: Any?) -> Int? {
+        if let n = value as? NSNumber { return n.intValue }
+        if let s = value as? String { return Int(s) }
+        return nil
+    }
+
+    /// 从兼容 OpenAI 的 usage 字段里取 token 用量；缓存命中兼容两种常见写法
+    static func parseUsage(_ obj: [String: Any]) -> TalkUsage? {
+        guard let u = obj["usage"] as? [String: Any] else { return nil }
+        let input = intValue(u["prompt_tokens"]) ?? intValue(u["input_tokens"]) ?? 0
+        let output = intValue(u["completion_tokens"]) ?? intValue(u["output_tokens"]) ?? 0
+        guard input > 0 || output > 0 else { return nil }
+        var cached = 0
+        if let details = u["prompt_tokens_details"] as? [String: Any] {
+            cached = intValue(details["cached_tokens"]) ?? 0
+        }
+        if let hit = intValue(u["prompt_cache_hit_tokens"]) {
+            cached = max(cached, hit)
+        }
+        return TalkUsage(inputTokens: max(0, input), outputTokens: max(0, output), cachedTokens: min(max(0, cached), max(0, input)))
+    }
+
     /// 要一句台词；任何失败/超时都返回 nil（当没这句，不报错不打扰）
-    static func requestLine(baseUrl: String, model: String, apiKey: String, system: String, user: String) async -> String? {
-        guard let url = endpoint(baseUrl), let body = payload(url: url, model: model, system: system, user: user, maxTokens: 32) else { return nil }
+    static func requestLine(baseUrl: String, model: String, apiKey: String, system: String, user: String) async -> (line: String?, usage: TalkUsage?) {
+        guard let url = endpoint(baseUrl), let body = payload(url: url, model: model, system: system, user: user, maxTokens: 32) else { return (nil, nil) }
         let req = makeRequest(url: url, apiKey: apiKey, body: body, timeout: 9)
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
-              let http = resp as? HTTPURLResponse, http.statusCode == 200
-        else { return nil }
-        return parseContent(data)
+              let http = resp as? HTTPURLResponse, http.statusCode == 200,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return (nil, nil) }
+        return (parseContent(obj), parseUsage(obj))
     }
 
     /// 设置页「测试一下」

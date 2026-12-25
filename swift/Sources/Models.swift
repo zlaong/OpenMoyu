@@ -9,6 +9,31 @@ let defaultSayBaseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 /// 旧版本默认填过的专属域名：启动时自动迁回官方域名，避免用户还得手动改
 let legacySayBaseUrl = "https://llm-t7leir97nr80o2nc.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
 let defaultSayModel = "deepseek-v4.1-flash-1214"
+/// 默认按 DeepSeek-V4.1-Flash 忙时价（元 / 百万 token）估算，可在设置里修改
+let defaultSayPriceInput: Double = 2.0
+let defaultSayPriceOutput: Double = 8.0
+let defaultSayPriceCache: Double = 0.04
+
+/// 一次桌宠说话请求的 token 用量（来自服务端返回的 usage）
+struct TalkUsage: Equatable {
+    var inputTokens: Int = 0
+    var outputTokens: Int = 0
+    var cachedTokens: Int = 0
+}
+
+/// 某一天累计的桌宠说话消耗
+struct TalkUsageTotals: Codable, Equatable {
+    var calls: Int = 0
+    var inputTokens: Int = 0
+    var outputTokens: Int = 0
+    var cachedTokens: Int = 0
+}
+
+struct TalkUsageSummary: Equatable {
+    var today = TalkUsageTotals()
+    var week = TalkUsageTotals()
+    var all = TalkUsageTotals()
+}
 
 struct PetPos: Codable {
     var x: Double
@@ -36,10 +61,14 @@ struct PetConfig: Codable {
     var sayModel: String = defaultSayModel
     var sayApiKey: String = ""
     var sayCadence: String = "normal"
+    var sayPriceInput: Double = defaultSayPriceInput
+    var sayPriceOutput: Double = defaultSayPriceOutput
+    var sayPriceCache: Double = defaultSayPriceCache
 
     enum CodingKeys: String, CodingKey {
         case connectionMode, opencodeUrl, opencodePassword, tokenHubUrl, petVisible, alwaysOnTop, pos, skinMode, skinId, scale, bubbleOpacity, glowIntensity, glowRadius, idleSleepMinutes
         case sayEnabled, sayBaseUrl, sayModel, sayApiKey, sayCadence
+        case sayPriceInput, sayPriceOutput, sayPriceCache
     }
 
     init() {}
@@ -76,6 +105,9 @@ struct PetConfig: Codable {
         sayApiKey = try c.decodeIfPresent(String.self, forKey: .sayApiKey) ?? ""
         let savedCadence = try c.decodeIfPresent(String.self, forKey: .sayCadence) ?? "normal"
         sayCadence = ["quiet", "normal", "chatty"].contains(savedCadence) ? savedCadence : "normal"
+        sayPriceInput = max(0, try c.decodeIfPresent(Double.self, forKey: .sayPriceInput) ?? defaultSayPriceInput)
+        sayPriceOutput = max(0, try c.decodeIfPresent(Double.self, forKey: .sayPriceOutput) ?? defaultSayPriceOutput)
+        sayPriceCache = max(0, try c.decodeIfPresent(Double.self, forKey: .sayPriceCache) ?? defaultSayPriceCache)
     }
 }
 
@@ -285,6 +317,10 @@ struct SettingsSnapshot: Equatable {
     var sayModel: String = defaultSayModel
     var sayApiKey: String = ""
     var sayCadence: String = "normal"
+    var sayPriceInput: Double = defaultSayPriceInput
+    var sayPriceOutput: Double = defaultSayPriceOutput
+    var sayPriceCache: Double = defaultSayPriceCache
+    var talkUsage: TalkUsageSummary = TalkUsageSummary()
     var skins: [SkinOption] = []
     var activeModels: [ActiveModelInfo] = []
     var mood: Mood = .connecting
