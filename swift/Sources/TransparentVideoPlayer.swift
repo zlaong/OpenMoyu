@@ -72,6 +72,8 @@ final class TransparentVideoPlayer: NSObject {
     private var glowColor = SIMD4<Float>(0.48, 0.72, 1.0, 1.0)
     private var glowStrength: Float = 0.0
     private var glowRadiusPt: Float = 10.0
+    private var simpleShadow = false
+    private var lowFrameRate = false
 
     override init() {
         // 双显卡 Intel Mac 上 MTLCreateSystemDefaultDevice() 会默认拿独显，唤醒独显耗电发热明显。
@@ -161,16 +163,39 @@ final class TransparentVideoPlayer: NSObject {
             if (r2 >= 1.0) { return 0.0; }
             float mask = (1.0 - r2) * (1.0 - r2);
             // 脚底贴地程度：在双脚区域采样 alpha，双脚合并成一个整体，跳起时自然变淡
-            float acc = 0.0;
-            for (int iy = -1; iy <= 1; iy++) {
-                for (int ix = -2; ix <= 2; ix++) {
-                    float2 sp = float2(u.ground.x + float(ix) * (9.0 / 344.0),
-                                       u.ground.y + float(iy) * (4.0 / 194.0));
-                    if (yuv) { acc += alphaStageYUV(texA, sp, u.place); }
-                    else { acc += alphaStageLegacy(tex, sp, u.place); }
+            float foot = 0.0;
+            if (u.step.w > 0.5) {
+                // 简化模式：只采 5 个点（中心 + 上下左右），减少纹理采样次数
+                float sx = 9.0 / 344.0;
+                float sy = 4.0 / 194.0;
+                float2 c = u.ground.xy;
+                float acc = 0.0;
+                if (yuv) {
+                    acc += alphaStageYUV(texA, c, u.place);
+                    acc += alphaStageYUV(texA, float2(c.x + sx, c.y), u.place);
+                    acc += alphaStageYUV(texA, float2(c.x - sx, c.y), u.place);
+                    acc += alphaStageYUV(texA, float2(c.x, c.y + sy), u.place);
+                    acc += alphaStageYUV(texA, float2(c.x, c.y - sy), u.place);
+                } else {
+                    acc += alphaStageLegacy(tex, c, u.place);
+                    acc += alphaStageLegacy(tex, float2(c.x + sx, c.y), u.place);
+                    acc += alphaStageLegacy(tex, float2(c.x - sx, c.y), u.place);
+                    acc += alphaStageLegacy(tex, float2(c.x, c.y + sy), u.place);
+                    acc += alphaStageLegacy(tex, float2(c.x, c.y - sy), u.place);
                 }
+                foot = acc / 5.0;
+            } else {
+                float acc = 0.0;
+                for (int iy = -1; iy <= 1; iy++) {
+                    for (int ix = -2; ix <= 2; ix++) {
+                        float2 sp = float2(u.ground.x + float(ix) * (9.0 / 344.0),
+                                           u.ground.y + float(iy) * (4.0 / 194.0));
+                        if (yuv) { acc += alphaStageYUV(texA, sp, u.place); }
+                        else { acc += alphaStageLegacy(tex, sp, u.place); }
+                    }
+                }
+                foot = acc / 15.0;
             }
-            float foot = acc / 15.0;
             return clamp(mask * foot * 0.85, 0.0, 0.30);
         }
         fragment float4 flegacy(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]], constant GlowU &u [[buffer(0)]]) {
@@ -376,6 +401,20 @@ final class TransparentVideoPlayer: NSObject {
         }
     }
 
+    /// 简化脚底阴影采样（5 点替代 15 点）
+    func setSimpleShadow(_ enabled: Bool) {
+        glowLock.lock()
+        simpleShadow = enabled
+        glowLock.unlock()
+    }
+
+    /// 低帧率模式：24 帧素材隔帧播放，降低绘制与合成压力
+    func setLowFrameRate(_ enabled: Bool) {
+        cond.lock()
+        lowFrameRate = enabled
+        cond.unlock()
+    }
+
     func updateContainerLayout(bounds: CGRect, scale: CGFloat) {
         guard bounds.width > 0, bounds.height > 0 else { return }
         stageBounds = bounds
@@ -409,7 +448,7 @@ final class TransparentVideoPlayer: NSObject {
         duration = 0
         clockStart = 0
         clockStarted = false
-        lastConsumedTime = 0
+        lastConsumedTime = -1
         decodeDone = false
         paused = false
         pausedAt = 0
@@ -659,6 +698,14 @@ final class TransparentVideoPlayer: NSObject {
         while frames.count >= 2 && frames[1].time <= elapsed + 0.001 {
             frames.removeFirst()
         }
+        // 低帧率模式：距上一帧不足约 1/15 秒间隔的帧直接丢弃（24 帧素材变成隔帧约 12 帧/秒）
+        if lowFrameRate, lastConsumedTime >= 0 {
+            let minGap = 1.0 / 15.0 - 0.004
+            while let f = frames.first, f.time - lastConsumedTime < minGap {
+                frames.removeFirst()
+                cond.broadcast()
+            }
+        }
         var toDraw = pending
         if toDraw == nil, let f = frames.first, f.time <= elapsed + lead + 0.004 {
             pending = f
@@ -669,7 +716,7 @@ final class TransparentVideoPlayer: NSObject {
         }
         var shouldEnd = false
         if !loopFlag && decodeDone && frames.isEmpty && pending == nil {
-            let endAt = duration > 0 ? duration : lastConsumedTime + 0.05
+            let endAt = duration > 0 ? duration : max(0, lastConsumedTime) + 0.05
             if elapsed >= endAt + 0.02 { shouldEnd = true }
         }
         let callback = onEnded
@@ -747,9 +794,10 @@ final class TransparentVideoPlayer: NSObject {
               let enc = cb.makeRenderCommandEncoder(descriptor: rp) else { return false }
         glowLock.lock()
         let step = layerSteps[layerIndex]
+        let shadowFlag: Float = simpleShadow ? 1 : 0
         var uniforms = GlowUniforms(
             rect: layerRects[layerIndex],
-            step: SIMD4<Float>(step.x, step.y, glowStrength, 0),
+            step: SIMD4<Float>(step.x, step.y, glowStrength, shadowFlag),
             color: glowColor,
             place: layerPlaces[layerIndex],
             ground: SIMD4<Float>(0.5, 26.0 / 194.0, 50.0 / 344.0, 12.0 / 194.0)

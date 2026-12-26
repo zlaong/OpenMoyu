@@ -181,7 +181,9 @@ final class PetView: NSView {
     func apply(state st: RuntimeState, manifest: SkinManifest) {
         let moodChanged = st.mood != currentMood
         currentMood = st.mood
-        applyGlow(skinId: st.skinId, intensity: st.glowIntensity, radius: st.glowRadius)
+        applyGlow(skinId: st.skinId, intensity: st.glowEnabled ? st.glowIntensity : 0, radius: st.glowRadius)
+        videoPlayer.setSimpleShadow(st.simpleShadow)
+        videoPlayer.setLowFrameRate(st.lowFrameRate)
         if abs(CGFloat(st.scale) - scale) > 0.001 {
             applyLayout(scale: CGFloat(st.scale))
             window?.setContentSize(NSSize(width: 416 * CGFloat(st.scale), height: 340 * CGFloat(st.scale)))

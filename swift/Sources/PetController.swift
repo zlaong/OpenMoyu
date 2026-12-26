@@ -1461,6 +1461,7 @@ final class PetController: NSObject, ObservableObject {
             activeModels: activeModels, skinId: effectiveSkinId, skinMode: config.skinMode,
             scale: config.scale, bubbleOpacity: config.bubbleOpacity,
             glowIntensity: config.glowIntensity, glowRadius: config.glowRadius,
+            glowEnabled: config.glowEnabled, lowFrameRate: config.lowFrameRate, simpleShadow: config.simpleShadow,
             since: moodSince, error: offline ? (offlineError ?? "连接失败") : nil, now: now,
             waitLabel: wait?.label ?? "", waitDetail: wait?.detail ?? "", sessions: Array(sessions),
             waitingItems: waitingItems, progressSessions: progressSessions, notice: notice,
@@ -1556,7 +1557,7 @@ final class PetController: NSObject, ObservableObject {
         }.joined(separator: ";")
         let noticeKey = st.notice?.id ?? ""
         let speechKey = st.speech.map { "\($0.id)" } ?? ""
-        let key = "\(st.mood.rawValue)|\(st.count)|\(st.title)|\(st.model)|\(st.tool ?? "")|\(modelsKey)|\(st.skinId)|\(st.skinMode)|\(st.scale)|\(st.since)|\(st.error ?? "")|\(waitKey)|\(sessionsKey)|\(noticeKey)|\(speechKey)"
+        let key = "\(st.mood.rawValue)|\(st.count)|\(st.title)|\(st.model)|\(st.tool ?? "")|\(modelsKey)|\(st.skinId)|\(st.skinMode)|\(st.scale)|\(st.since)|\(st.error ?? "")|\(waitKey)|\(sessionsKey)|\(noticeKey)|\(speechKey)|\(st.glowEnabled)|\(st.lowFrameRate)|\(st.simpleShadow)"
         if force || key != lastPublishKey || now - lastPublishAt > 1.0 {
             lastPublishKey = key
             lastPublishAt = now
@@ -1753,14 +1754,11 @@ final class PetController: NSObject, ObservableObject {
     }
 
     // MARK: - 视频播放
-    private var useHighResTier: Bool { config.scale > 1.25 }
 
     func playClip(_ name: String?, loop: Bool, onEnded: (() -> Void)?) {
         petView.stopRotationTimer()
         guard let name = name, let def = manifest.skins[effectiveSkinId] else { return }
-        let high = useHighResTier
-        let rel = (high ? def.files[name] : (def.lowFiles?[name] ?? def.files[name]))
-        guard let rel = rel, let url = mediaURL(rel) else { return }
+        guard let rel = def.files[name], let url = mediaURL(rel) else { return }
         clipGen += 1
         let gen = clipGen
         var crop: CGRect?
@@ -1768,8 +1766,7 @@ final class PetController: NSObject, ObservableObject {
             crop = CGRect(x: arr[0], y: arr[1], width: arr[2], height: arr[3])
         }
         var alphaURL: URL?
-        let arel = high ? def.alphaFiles?[name] : (def.lowAlphaFiles?[name] ?? def.alphaFiles?[name])
-        if let arel = arel {
+        if let arel = def.alphaFiles?[name] {
             alphaURL = mediaURL(arel)
         }
         petView.playVideo(url: url, alphaURL: alphaURL, loop: loop, crop: crop) { [weak self] in
@@ -1868,17 +1865,11 @@ final class PetController: NSObject, ObservableObject {
 
     func setScale(_ value: Double) {
         let v = min(1.8, max(0.6, value))
-        let oldHigh = useHighResTier
         guard abs(v - config.scale) > 0.001 else { return }
         config.scale = v
         saveConfig()
         resizePetPreservingBottomRight()
         publishState(force: true)
-        let newHigh = useHighResTier
-        if oldHigh != newHigh, !autoHidden, config.petVisible, let st = lastState,
-           let def = manifest.skins[effectiveSkinId] {
-            petView.playMoodClip(st.mood, def: def, force: true)
-        }
     }
 
     func setBubbleOpacity(_ value: Double) {
@@ -1902,6 +1893,30 @@ final class PetController: NSObject, ObservableObject {
         let v = min(24.0, max(2.0, value))
         guard abs(v - config.glowRadius) > 0.001 else { return }
         config.glowRadius = v
+        saveConfig()
+        publishState(force: true)
+        updateSettingsSnapshot()
+    }
+
+    func setGlowEnabled(_ enabled: Bool) {
+        guard config.glowEnabled != enabled else { return }
+        config.glowEnabled = enabled
+        saveConfig()
+        publishState(force: true)
+        updateSettingsSnapshot()
+    }
+
+    func setLowFrameRate(_ enabled: Bool) {
+        guard config.lowFrameRate != enabled else { return }
+        config.lowFrameRate = enabled
+        saveConfig()
+        publishState(force: true)
+        updateSettingsSnapshot()
+    }
+
+    func setSimpleShadow(_ enabled: Bool) {
+        guard config.simpleShadow != enabled else { return }
+        config.simpleShadow = enabled
         saveConfig()
         publishState(force: true)
         updateSettingsSnapshot()
@@ -2131,6 +2146,9 @@ final class PetController: NSObject, ObservableObject {
         snap.bubbleOpacity = config.bubbleOpacity
         snap.glowIntensity = config.glowIntensity
         snap.glowRadius = config.glowRadius
+        snap.glowEnabled = config.glowEnabled
+        snap.lowFrameRate = config.lowFrameRate
+        snap.simpleShadow = config.simpleShadow
         snap.idleSleepMinutes = config.idleSleepMinutes
         snap.sayEnabled = config.sayEnabled
         snap.sayBaseUrl = config.sayBaseUrl

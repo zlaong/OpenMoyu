@@ -156,6 +156,8 @@ struct SettingsView: View {
     @State private var sayUrlText: String = ""
     @State private var sayModelText: String = ""
     @State private var sayKeyText: String = ""
+    @State private var showSayKey: Bool = false
+    @State private var showPwd: Bool = false
     @State private var sayMessage: String = ""
     @State private var sayOK: Bool = false
     @State private var usageRange: String = "today"
@@ -716,10 +718,9 @@ struct SettingsView: View {
 
     private func clipInfo(skinId: String, clipName: String) -> (url: URL, alphaURL: URL?, crop: CGRect?)? {
         guard let def = app.manifest.skins[skinId] else { return nil }
-        // 设置页预览尺寸很小，优选用低清档，减少预览播放器开销
-        guard let rel = def.lowFiles?[clipName] ?? def.files[clipName], let url = app.mediaURL(rel) else { return nil }
+        guard let rel = def.files[clipName], let url = app.mediaURL(rel) else { return nil }
         var alphaURL: URL?
-        if let arel = def.lowAlphaFiles?[clipName] ?? def.alphaFiles?[clipName] {
+        if let arel = def.alphaFiles?[clipName] {
             alphaURL = app.mediaURL(arel)
         }
         var crop: CGRect?
@@ -776,19 +777,32 @@ struct SettingsView: View {
             }
         }
 
-        card(title: "轮廓光晕", note: snap.glowIntensity <= 0.01 ? "关闭" : "\(Int((snap.glowIntensity * 100).rounded()))%") {
+        card(title: "轮廓光晕", note: !snap.glowEnabled ? "关闭" : (snap.glowIntensity <= 0.01 ? "关闭" : "\(Int((snap.glowIntensity * 100).rounded()))%")) {
             VStack(alignment: .leading, spacing: 10) {
+                settingRow("开启轮廓光晕", detail: "关闭后不再绘制角色轮廓外圈的彩色光晕，更省显卡；下面的强度和范围会保留。") {
+                    Toggle("", isOn: Binding(
+                        get: { snap.glowEnabled },
+                        set: { app.setGlowEnabled($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(green)
+                    .controlSize(.small)
+                }
+                rowDivider
                 HStack(spacing: 12) {
                     Slider(value: Binding(
                         get: { snap.glowIntensity },
                         set: { app.setGlowIntensity($0) }
                     ), in: 0...1, step: 0.05)
                     .tint(green)
+                    .disabled(!snap.glowEnabled)
                     Text(snap.glowIntensity <= 0.01 ? "关闭" : "\(Int((snap.glowIntensity * 100).rounded()))%")
                         .font(.system(size: 13, weight: .heavy).monospacedDigit())
                         .foregroundColor(greenDark)
                         .frame(width: 48, alignment: .trailing)
                 }
+                .opacity(snap.glowEnabled ? 1 : 0.45)
                 HStack(spacing: 12) {
                     Text("范围").font(.system(size: 11, weight: .bold)).foregroundColor(brown2)
                     Slider(value: Binding(
@@ -796,14 +810,42 @@ struct SettingsView: View {
                         set: { app.setGlowRadius($0) }
                     ), in: 2...24, step: 1)
                     .tint(green)
+                    .disabled(!snap.glowEnabled)
                     Text("\(Int(snap.glowRadius.rounded()))")
                         .font(.system(size: 13, weight: .heavy).monospacedDigit())
                         .foregroundColor(greenDark)
                         .frame(width: 48, alignment: .trailing)
                 }
-                Text("光晕颜色跟随当前模型配色；强度拉到 0% 即关闭。")
+                .opacity(snap.glowEnabled ? 1 : 0.45)
+                Text("光晕颜色跟随当前模型配色；也可以用上面的开关一键关闭光晕。")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(brown2)
+            }
+        }
+
+        card(title: "性能与省电", note: (snap.lowFrameRate || snap.simpleShadow) ? "已开启省电项" : "默认") {
+            VStack(alignment: .leading, spacing: 10) {
+                settingRow("低帧率动画", detail: "把 24 帧动画改为隔帧播放（约 12 帧/秒），减少画面合成与显卡压力，动作会稍微没那么顺滑。") {
+                    Toggle("", isOn: Binding(
+                        get: { snap.lowFrameRate },
+                        set: { app.setLowFrameRate($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(green)
+                    .controlSize(.small)
+                }
+                rowDivider
+                settingRow("简化脚底阴影", detail: "脚底贴地阴影的采样点从 15 个减到 5 个，观感差别很细微，可以减轻显卡负担。") {
+                    Toggle("", isOn: Binding(
+                        get: { snap.simpleShadow },
+                        set: { app.setSimpleShadow($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .tint(green)
+                    .controlSize(.small)
+                }
             }
         }
 
@@ -890,7 +932,7 @@ struct SettingsView: View {
                 }
                 VStack(alignment: .leading, spacing: 5) {
                     fieldLabel("密钥")
-                    acSecureField("只保存在这台电脑的 OpenMoyu 配置里", text: $sayKeyText)
+                    acSecureField("只保存在这台电脑的 OpenMoyu 配置里", text: $sayKeyText, revealed: $showSayKey)
                 }
                 HStack(spacing: 6) {
                     ForEach([("quiet", "安静"), ("normal", "正常"), ("chatty", "多话")], id: \.0) { item in
@@ -1117,7 +1159,7 @@ struct SettingsView: View {
                     }
                     VStack(alignment: .leading, spacing: 5) {
                         fieldLabel("服务密码")
-                        acSecureField("OPENCODE_SERVER_PASSWORD（没有可留空）", text: $pwdText)
+                        acSecureField("OPENCODE_SERVER_PASSWORD（没有可留空）", text: $pwdText, revealed: $showPwd)
                     }
                 }
 
@@ -1302,15 +1344,29 @@ struct SettingsView: View {
             .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(line, lineWidth: 2))
     }
 
-    private func acSecureField(_ placeholder: String, text: Binding<String>) -> some View {
-        SecureField(placeholder, text: text)
+    private func acSecureField(_ placeholder: String, text: Binding<String>, revealed: Binding<Bool>) -> some View {
+        HStack(spacing: 6) {
+            Group {
+                if revealed.wrappedValue {
+                    TextField(placeholder, text: text)
+                } else {
+                    SecureField(placeholder, text: text)
+                }
+            }
             .textFieldStyle(.plain)
             .font(.system(size: 12, weight: .semibold))
             .foregroundColor(brown)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 8)
-            .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color(hex: "#fffefb")))
-            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(line, lineWidth: 2))
+            Button(revealed.wrappedValue ? "隐藏" : "显示") {
+                revealed.wrappedValue.toggle()
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 11, weight: .bold))
+            .foregroundColor(brown2)
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color(hex: "#fffefb")))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(line, lineWidth: 2))
     }
 
     private func choiceButton(_ title: String, selected: Bool, fullWidth: Bool = false, action: @escaping () -> Void) -> some View {

@@ -54,6 +54,9 @@ struct PetConfig: Codable {
     var bubbleOpacity: Double = 1.0
     var glowIntensity: Double = 0.65
     var glowRadius: Double = 8.0
+    var glowEnabled: Bool = true
+    var lowFrameRate: Bool = false
+    var simpleShadow: Bool = false
     var idleSleepMinutes: Int = 5
     // 桌宠说话：独立密钥，关闭或没填密钥时完全不启用
     var sayEnabled: Bool = false
@@ -66,7 +69,7 @@ struct PetConfig: Codable {
     var sayPriceCache: Double = defaultSayPriceCache
 
     enum CodingKeys: String, CodingKey {
-        case connectionMode, opencodeUrl, opencodePassword, tokenHubUrl, petVisible, alwaysOnTop, pos, skinMode, skinId, scale, bubbleOpacity, glowIntensity, glowRadius, idleSleepMinutes
+        case connectionMode, opencodeUrl, opencodePassword, tokenHubUrl, petVisible, alwaysOnTop, pos, skinMode, skinId, scale, bubbleOpacity, glowIntensity, glowRadius, glowEnabled, lowFrameRate, simpleShadow, idleSleepMinutes
         case sayEnabled, sayBaseUrl, sayModel, sayApiKey, sayCadence
         case sayPriceInput, sayPriceOutput, sayPriceCache
     }
@@ -96,6 +99,9 @@ struct PetConfig: Codable {
         bubbleOpacity = try c.decodeIfPresent(Double.self, forKey: .bubbleOpacity) ?? 1.0
         glowIntensity = try c.decodeIfPresent(Double.self, forKey: .glowIntensity) ?? 0.65
         glowRadius = try c.decodeIfPresent(Double.self, forKey: .glowRadius) ?? 8.0
+        glowEnabled = try c.decodeIfPresent(Bool.self, forKey: .glowEnabled) ?? true
+        lowFrameRate = try c.decodeIfPresent(Bool.self, forKey: .lowFrameRate) ?? false
+        simpleShadow = try c.decodeIfPresent(Bool.self, forKey: .simpleShadow) ?? false
         idleSleepMinutes = try c.decodeIfPresent(Int.self, forKey: .idleSleepMinutes) ?? 5
         sayEnabled = try c.decodeIfPresent(Bool.self, forKey: .sayEnabled) ?? false
         let savedSayUrl = (try c.decodeIfPresent(String.self, forKey: .sayBaseUrl) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -154,8 +160,6 @@ struct SkinDef: Codable {
     let modelLabel: String
     let files: [String: String]
     let alphaFiles: [String: String]?
-    let lowFiles: [String: String]?
-    let lowAlphaFiles: [String: String]?
     let clips: SkinClips
     let clicks: [String]
     let random: [String]
@@ -284,6 +288,9 @@ struct RuntimeState {
     var bubbleOpacity: Double
     var glowIntensity: Double = 0.65
     var glowRadius: Double = 8.0
+    var glowEnabled: Bool = true
+    var lowFrameRate: Bool = false
+    var simpleShadow: Bool = false
     var since: Double
     var error: String?
     var now: Double
@@ -311,6 +318,9 @@ struct SettingsSnapshot: Equatable {
     var bubbleOpacity: Double = 1.0
     var glowIntensity: Double = 0.65
     var glowRadius: Double = 8.0
+    var glowEnabled: Bool = true
+    var lowFrameRate: Bool = false
+    var simpleShadow: Bool = false
     var idleSleepMinutes: Int = 5
     var sayEnabled: Bool = false
     var sayBaseUrl: String = defaultSayBaseUrl
