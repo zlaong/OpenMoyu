@@ -2167,10 +2167,8 @@ final class PetController: NSObject, ObservableObject {
             return SkinOption(id: id, label: def.label, modelLabel: def.modelLabel)
         }
         if let s = st ?? lastState {
+            // 只同步设置页真正用到的字段；mood / tool 每秒都在变，带上它们会让整个设置页跟着重绘
             snap.activeModels = s.activeModels
-            snap.mood = s.mood
-            snap.model = s.model
-            snap.tool = s.tool
         }
         if snap != settingsSnapshot {
             settingsSnapshot = snap
@@ -2479,13 +2477,20 @@ final class PetController: NSObject, ObservableObject {
         panel.setFrameOrigin(NSPoint(x: x, y: y))
     }
 
-    /// 干活中（速度线）、思考中（气泡上冒）、连接中（尾巴摆动）需要两帧动画；其余状态静止
+    /// 干活中（速度线）、思考中（气泡上冒）、连接中（尾巴摆动）需要两帧动画；其余状态静止。
+    /// 低帧率动画开启时也保持静止：新版 macOS 每次换菜单栏图标都会重绘状态栏快照，开销不小。
     func syncMenuBarAnimation(_ mood: Mood) {
-        guard mood == .working || mood == .thinking || mood == .connecting else {
+        let shouldAnimate = !config.lowFrameRate && (mood == .working || mood == .thinking || mood == .connecting)
+        guard shouldAnimate else {
+            let wasAnimating = menuBarTimer != nil
             menuBarTimer?.invalidate()
             menuBarTimer = nil
             menuBarMood = nil
             menuBarFrame = false
+            if wasAnimating, let btn = statusItem?.button {
+                let img = MenuBarIcon.image(mood, frame: false)
+                if btn.image !== img { btn.image = img }
+            }
             return
         }
         if menuBarTimer != nil && menuBarMood == mood { return }
@@ -2506,7 +2511,6 @@ final class PetController: NSObject, ObservableObject {
         let mood = st?.mood ?? .connecting
         let label = moodLabels[mood] ?? "连接中"
         let shortLabel = menuBarLabels[mood] ?? "连接"
-        let login = isLoginAtStartup()
         let title = " " + shortLabel
         if item.button?.title != title { item.button?.title = title }
         if menuBarMood != mood || menuBarTimer == nil {

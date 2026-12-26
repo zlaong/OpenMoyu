@@ -10,12 +10,16 @@ private struct ActionPreviewPlayer: NSViewRepresentable {
     let loop: Bool
     let crop: CGRect?
     let token: Int
+    let lowFrameRate: Bool
+    let simpleShadow: Bool
 
     func makeNSView(context: Context) -> PreviewVideoNSView {
         PreviewVideoNSView()
     }
 
     func updateNSView(_ nsView: PreviewVideoNSView, context: Context) {
+        nsView.lowFrameRate = lowFrameRate
+        nsView.simpleShadow = simpleShadow
         nsView.play(url: url, alphaURL: alphaURL, loop: loop, crop: crop, token: token)
     }
 }
@@ -25,6 +29,12 @@ private final class PreviewVideoNSView: NSView {
     private var currentKey = ""
     private var currentCrop = CGRect(x: 0, y: 0, width: 1, height: 1)
     private var shouldPlay = false
+    var lowFrameRate = false {
+        didSet { player.setLowFrameRate(lowFrameRate) }
+    }
+    var simpleShadow = false {
+        didSet { player.setSimpleShadow(simpleShadow) }
+    }
     private var observers: [NSObjectProtocol] = []
 
     override init(frame frameRect: NSRect) {
@@ -47,12 +57,20 @@ private final class PreviewVideoNSView: NSView {
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         observers.removeAll()
         guard let win = window else {
-            player.pause()
+            // 切到其他设置页或关闭窗口时彻底停下解码，别让预览和桌宠同时播两条视频
+            player.stop()
+            currentKey = ""
+            shouldPlay = false
             return
         }
-        let names: [Notification.Name] = [NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification, NSWindow.didChangeOcclusionStateNotification, NSWindow.willCloseNotification]
+        let names: [Notification.Name] = [
+            NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
+            NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification,
+            NSWindow.didResignKeyNotification, NSWindow.willCloseNotification,
+            NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
+        ]
         for name in names {
-            let token = NotificationCenter.default.addObserver(forName: name, object: win, queue: .main) { [weak self] _ in
+            let token = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 self?.syncPlaybackState()
             }
             observers.append(token)
@@ -80,7 +98,9 @@ private final class PreviewVideoNSView: NSView {
 
     private func syncPlaybackState() {
         let visible = window?.occlusionState.contains(.visible) ?? false
-        if shouldPlay && visible {
+        let active = window?.isKeyWindow ?? false
+        // 窗口不在前台（比如切到活动监视器看占用）时暂停预览，不跟桌宠抢解码
+        if shouldPlay && visible && active && NSApp.isActive {
             player.resume()
         } else {
             player.pause()
@@ -498,7 +518,10 @@ struct SettingsView: View {
                         .frame(width: 320, height: 78)
                         .frame(maxHeight: .infinity, alignment: .bottom)
                     if let action = currentAction, let clip = clipInfo(skinId: skin, clipName: action.clipName) {
-                        ActionPreviewPlayer(url: clip.url, alphaURL: clip.alphaURL, loop: true, crop: clip.crop, token: previewToken)
+                        ActionPreviewPlayer(
+                            url: clip.url, alphaURL: clip.alphaURL, loop: true, crop: clip.crop, token: previewToken,
+                            lowFrameRate: snap.lowFrameRate, simpleShadow: snap.simpleShadow
+                        )
                             .frame(width: 320, height: 180)
                     } else {
                         Text("这个角色还没有可预览的动作")
@@ -825,7 +848,7 @@ struct SettingsView: View {
 
         card(title: "性能与省电", note: (snap.lowFrameRate || snap.simpleShadow) ? "已开启省电项" : "默认") {
             VStack(alignment: .leading, spacing: 10) {
-                settingRow("低帧率动画", detail: "把 24 帧动画改为隔帧播放（约 12 帧/秒），减少画面合成与显卡压力，动作会稍微没那么顺滑。") {
+                settingRow("低帧率动画", detail: "把 24 帧动画改为隔帧播放（约 12 帧/秒），并停止菜单栏小鱼图标的两帧摆动；减少画面合成与显卡压力，动作会稍微没那么顺滑。") {
                     Toggle("", isOn: Binding(
                         get: { snap.lowFrameRate },
                         set: { app.setLowFrameRate($0) }
