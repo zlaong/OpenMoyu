@@ -17,6 +17,62 @@ ANIMS_DIR = os.path.join(ROOT, 'assets', 'anims')
 SKINS_DIR = os.path.join(ROOT, 'assets', 'skins')
 OUT_DIR = os.path.join(ROOT, 'assets', 'swift')
 MEDIA_DIR = os.path.join(OUT_DIR, 'media')
+DSH_DIR = os.path.join(ROOT, 'assets', 'dsh')
+
+# 先把鲸鱼娘（deepseek）的裁剪高清动作切到“单流拼帧 HEVC”（左半颜色 Y + 右半 alpha Y，色度复用左半）；
+# 其他角色先保留颜色 + alpha 双流，验证无误后再逐个迁过来。
+COMBINED_HD_SKINS = {'deepseek'}
+
+# 各形象状态 → 高清清洗版动作名（1280×720，来自 assets/dsh/<clean 目录>）
+SKIN_HD_DIRS = {
+    'claude': ('claude_clean', {
+        'idle': '待机呼吸休闲',
+        'sleep': '原地小憩沉眠',
+        'drag': '被鼠标拖拽悬空反馈',
+        'thinking': '工作状态-思考冒泡',
+        'working': '工作状态-忙碌点按',
+        'result': '工作状态-清点归档',
+        'waiting': '轻快记录',
+        'success': '工作状态-雀跃庆祝',
+        'error': '工作状态-垂头叹气冒汗',
+        'click1': '点击回应-开心跃动',
+        'click2': '点击回应-元气挥手',
+        'click3': '点击回应-害羞惊讶',
+        'click4': '点击回应-傲娇生气',
+        'click5': '点击回应-挠痒咯咯笑',
+    }),
+    'gpt': ('gpt_clean', {
+        'idle': '待机呼吸起伏',
+        'sleep': '待机瞌睡点头',
+        'drag': '悬浮微漂',
+        'thinking': '咬手指思索',
+        'working': '打字哑剧',
+        'result': '翻阅书册',
+        'waiting': '左右张望',
+        'success': '狂喜跃起',
+        'error': '沮丧垂头v2',
+        'click1': '开心蹦跳',
+        'click2': '挥手双手',
+        'click3': '害羞捂脸',
+        'click4': '生气鼓腮',
+        'click5': '大笑',
+    }),
+    'gemini': ('gemini_clean', {
+        'idle': '待机呼吸休闲',
+        'sleep': '原地小憩沉眠',
+        'drag': '被鼠标拖拽悬空反馈',
+        'thinking': '工作状态-思考冒泡',
+        'working': '工作状态-忙碌点按',
+        'result': '工作状态-清点归档',
+        'waiting': '工作状态-原地踱步张望',
+        'success': '工作状态-雀跃庆祝',
+        'error': '被吓一跳',
+        'click1': '点击回应-开心跃动',
+        'click2': '点击回应-元气挥手',
+        'click3': '点击回应-害羞惊讶',
+        'click4': '点击回应-傲娇生气',
+    }),
+}
 
 
 def load_js_manifest(path, prefix):
@@ -159,6 +215,99 @@ def convert_mask(webm_path, mov_path, crop=None, fps=None, jobs_skip=True, scale
     return True
 
 
+def convert_combined(webm_path, mov_path, crop=None, fps=None, jobs_skip=True, q=40, scale_factor=1.0):
+    """单流拼帧：颜色层和灰度 alpha 层并排拼进同一个 HEVC 帧，一个解码会话搞定。
+    布局：Y 平面按行交错 [颜色行 | alpha 行]；UV 平面左半保留颜色色度、右半填中性 128。
+    画面和双流逐像素等价（颜色 YUV 与 alpha Y 均来自同一份原始 WebM 的一次转码），只是省掉一套解码会话。"""
+    if jobs_skip and os.path.exists(mov_path) and os.path.getsize(mov_path) > 1000:
+        return False
+    os.makedirs(os.path.dirname(mov_path), exist_ok=True)
+    w, h = video_size(webm_path)
+    if not crop or len(crop) != 4 or w <= 0 or h <= 0:
+        raise RuntimeError('combined 需要 crop')
+    cx = max(0, min(w - 2, int(round(crop[0] * w)) & ~1))
+    cy = max(0, min(h - 2, int(round(crop[1] * h)) & ~1))
+    cw = max(2, min(w - cx, int(round(crop[2] * w)) & ~1))
+    ch = max(2, min(h - cy, int(round(crop[3] * h)) & ~1))
+    base_parts = ['format=gbrap:alpha_modes=straight', f'crop={cw}:{ch}:{cx}:{cy}']
+    if fps:
+        base_parts.append(f'fps={fps}')
+    color_parts = base_parts + [
+        'format=bgra', 'scale=out_color_matrix=bt709:out_range=tv', 'format=yuv420p',
+        'setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709',
+    ]
+    alpha_parts = base_parts + ['alphaextract', 'format=gray', 'scale=in_range=full:out_range=tv', 'format=yuv420p']
+    raw_in = ['ffmpeg', '-v', 'error', '-c:v', 'libvpx-vp9', '-i', webm_path, '-vf']
+    p_color = subprocess.Popen(raw_in + [','.join(color_parts), '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-'],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    p_alpha = subprocess.Popen(raw_in + [','.join(alpha_parts), '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-'],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    tmp = mov_path + '.tmp.mov'
+    out_fps = str(fps or 24)
+    p_out = subprocess.Popen([
+        'ffmpeg', '-y', '-v', 'error',
+        '-f', 'rawvideo', '-pixel_format', 'yuv420p', '-s', f'{2 * cw}x{ch}', '-r', out_fps, '-i', '-',
+        '-vf', 'setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709',
+        '-c:v', 'hevc_videotoolbox', '-q:v', str(q), '-tag:v', 'hvc1', '-pix_fmt', 'yuv420p',
+        '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv',
+        '-an', tmp,
+    ], stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    ys = cw * ch
+    hw = cw // 2
+    hh = ch // 2
+    cs = hw * hh
+    frame_in = ys + 2 * cs
+    neutral = b'\x80' * hw
+    frames = 0
+    try:
+        while True:
+            fc = p_color.stdout.read(frame_in)
+            if not fc:
+                break
+            fa = p_alpha.stdout.read(frame_in)
+            if len(fa) != frame_in:
+                raise RuntimeError(f'alpha 帧不足: frame {frames}')
+            cy_plane = fc[:ys]
+            cu = fc[ys:ys + cs]
+            cv = fc[ys + cs:ys + 2 * cs]
+            ay = fa[:ys]
+            out_y = bytearray()
+            for r in range(ch):
+                out_y += cy_plane[r * cw:(r + 1) * cw]
+                out_y += ay[r * cw:(r + 1) * cw]
+            out_u = bytearray()
+            out_v = bytearray()
+            for r in range(hh):
+                out_u += cu[r * hw:(r + 1) * hw]
+                out_u += neutral
+                out_v += cv[r * hw:(r + 1) * hw]
+                out_v += neutral
+            p_out.stdin.write(out_y)
+            p_out.stdin.write(out_u)
+            p_out.stdin.write(out_v)
+            frames += 1
+    finally:
+        for p in (p_color, p_alpha):
+            try:
+                p.stdout.close()
+            except Exception:
+                pass
+        try:
+            p_out.stdin.close()
+        except Exception:
+            pass
+    rc_out = p_out.wait()
+    rc_color = p_color.wait()
+    rc_alpha = p_alpha.wait()
+    if rc_out != 0 or rc_color != 0 or rc_alpha != 0 or frames == 0:
+        err = p_out.stderr.read().decode(errors='ignore')[:400] if p_out.stderr else ''
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise RuntimeError(f'combined 转码失败 rc={rc_color}/{rc_alpha}/{rc_out} frames={frames} {err}')
+    os.replace(tmp, mov_path)
+    return True
+
+
 def main():
     args = sys.argv[1:]
     force = '--force' in args
@@ -198,8 +347,7 @@ def main():
         used.update(pools.get('cueMap', {}).values())
         fish_files = {}
         alpha_files = {}
-        low_files = {}
-        low_alpha_files = {}
+        combined_names = []
         for name, rel in fish.get('assets', {}).items():
             if name not in used:
                 continue
@@ -208,24 +356,23 @@ def main():
             crop = crops.get(name)
             fps = 24 if crop else None
             if crop and os.path.exists(src):
-                # HD 档：预裁透明画布，拆成不透明颜色层 + 灰度 alpha 层
-                dst_rel = f'deepseek/{base}.mov'
-                dst = os.path.join(MEDIA_DIR, dst_rel)
-                alpha_dst_rel = f'deepseek/{base}_a.mov'
-                alpha_dst = os.path.join(MEDIA_DIR, alpha_dst_rel)
-                # 低清档：0.65 倍（约 832×468 等效），宠物缩放 <=125% 时自动使用
-                low_dst_rel = f'deepseek/low/{base}.mov'
-                low_dst = os.path.join(MEDIA_DIR, low_dst_rel)
-                low_alpha_rel = f'deepseek/low/{base}_a.mov'
-                low_alpha_dst = os.path.join(MEDIA_DIR, low_alpha_rel)
-                tasks.append(('color', src, dst, dst_rel, 40, None, 0, crop, fps, 1.0))
-                tasks.append(('mask', src, alpha_dst, alpha_dst_rel, 40, None, 0, crop, fps, 1.0))
-                tasks.append(('color', src, low_dst, low_dst_rel, 40, None, 0, crop, fps, 0.65))
-                tasks.append(('mask', src, low_alpha_dst, low_alpha_rel, 40, None, 0, crop, fps, 0.65))
-                fish_files[name] = dst_rel
-                alpha_files[name] = alpha_dst_rel
-                low_files[name] = low_dst_rel
-                low_alpha_files[name] = low_alpha_rel
+                if 'deepseek' in COMBINED_HD_SKINS:
+                    # 鲸鱼娘先切单流拼帧：一个文件同时装颜色 YUV 与 alpha Y
+                    dst_rel = f'deepseek/{base}_c.mov'
+                    dst = os.path.join(MEDIA_DIR, dst_rel)
+                    tasks.append(('combined', src, dst, dst_rel, 40, None, 0, crop, fps, 1.0))
+                    fish_files[name] = dst_rel
+                    combined_names.append(name)
+                else:
+                    # HD 档：预裁透明画布，拆成不透明颜色层 + 灰度 alpha 层
+                    dst_rel = f'deepseek/{base}.mov'
+                    dst = os.path.join(MEDIA_DIR, dst_rel)
+                    alpha_dst_rel = f'deepseek/{base}_a.mov'
+                    alpha_dst = os.path.join(MEDIA_DIR, alpha_dst_rel)
+                    tasks.append(('color', src, dst, dst_rel, 40, None, 0, crop, fps, 1.0))
+                    tasks.append(('mask', src, alpha_dst, alpha_dst_rel, 40, None, 0, crop, fps, 1.0))
+                    fish_files[name] = dst_rel
+                    alpha_files[name] = alpha_dst_rel
             else:
                 dst_rel = f'deepseek/{base}.mov'
                 dst = os.path.join(MEDIA_DIR, dst_rel)
@@ -243,8 +390,7 @@ def main():
             'modelLabel': 'DeepSeek',
             'files': fish_files,
             'alphaFiles': alpha_files,
-            'lowFiles': low_files,
-            'lowAlphaFiles': low_alpha_files,
+            'combined': combined_names,
             'crops': crops,
             'clipPools': clip_pools,
             'durations': {},
@@ -275,15 +421,33 @@ def main():
         about = load_js_manifest(about_path, 'window.ABOUTME_SKINS =')
         for skin_id, conf in about.items():
             files = {}
+            alpha_files = {}
+            skin_crops = {}
             actions = conf.get('actions', {})
             for key, rel in actions.items():
                 src = os.path.join(SKINS_DIR, rel)
                 dst_rel = f'{skin_id}/{key}.mov'
                 dst = os.path.join(MEDIA_DIR, dst_rel)
+                # 高清形象：优先用 assets/dsh/<skin>_clean 的清洗版（颜色层 + alpha 层 + 裁剪框）
+                hd_conf = SKIN_HD_DIRS.get(skin_id)
+                hd_name = hd_conf[1].get(key) if hd_conf else None
+                hd_src = os.path.join(DSH_DIR, hd_conf[0], hd_name + '.webm') if hd_name else None
+                hd_crop = crops.get(f'{skin_id}:{hd_name}') if hd_name else None
+                if hd_src and os.path.exists(hd_src) and isinstance(hd_crop, list) and len(hd_crop) == 4:
+                    alpha_rel = f'{skin_id}/hd_{key}_a.mov'
+                    dst_rel = f'{skin_id}/hd_{key}.mov'
+                    dst = os.path.join(MEDIA_DIR, dst_rel)
+                    alpha_dst = os.path.join(MEDIA_DIR, alpha_rel)
+                    tasks.append(('color', hd_src, dst, dst_rel, 40, None, 0, hd_crop, 24, 1.0))
+                    tasks.append(('mask', hd_src, alpha_dst, alpha_rel, 40, None, 0, hd_crop, 24, 1.0))
+                    files[key] = dst_rel
+                    alpha_files[key] = alpha_rel
+                    skin_crops[key] = hd_crop
+                    continue
                 if os.path.exists(src):
                     tasks.append(('about', src, dst, dst_rel, None, '0.75', 0, None, None, None))
                 files[key] = dst_rel
-            skins[skin_id] = {
+            skin_entry = {
                 'label': conf.get('label', skin_id),
                 'modelLabel': conf.get('modelLabel', skin_id),
                 'files': files,
@@ -303,6 +467,11 @@ def main():
                 'clicks': conf.get('clicks', []),
                 'random': conf.get('clicks', []),
             }
+            if alpha_files:
+                skin_entry['alphaFiles'] = alpha_files
+            if skin_crops:
+                skin_entry['crops'] = skin_crops
+            skins[skin_id] = skin_entry
 
     def run_task(task):
         kind, src, dst, dst_rel, q, alpha_quality, max_width, crop, fps, scale_factor = task
@@ -310,6 +479,8 @@ def main():
             done = convert_color(src, dst, crop=crop, fps=fps, jobs_skip=not force, scale_factor=scale_factor or 1.0)
         elif kind == 'mask':
             done = convert_mask(src, dst, crop=crop, fps=fps, jobs_skip=not force, scale_factor=scale_factor or 1.0)
+        elif kind == 'combined':
+            done = convert_combined(src, dst, crop=crop, fps=fps, jobs_skip=not force, q=q, scale_factor=scale_factor or 1.0)
         else:
             done = convert(src, dst, jobs_skip=not force, q=q, alpha_quality=alpha_quality,
                            max_width=max_width, crop=crop, fps=fps)
@@ -343,7 +514,7 @@ def main():
         ds['durations'] = durations
         # 清理 Swift deepseek 目录中不再被引用的旧 mov，避免把废弃动作打进安装包
         allowed = set()
-        for mp in (ds.get('files', {}), ds.get('alphaFiles', {}), ds.get('lowFiles', {}), ds.get('lowAlphaFiles', {})):
+        for mp in (ds.get('files', {}), ds.get('alphaFiles', {})):
             allowed.update(mp.values())
         deep_dir = os.path.join(MEDIA_DIR, 'deepseek')
         removed = 0

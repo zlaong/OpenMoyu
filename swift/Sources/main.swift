@@ -17,8 +17,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }()
         // 登录自启时桌宠也先退场，等 OpenCode 有活跃消息再被唤醒
         PetController.shared.start(launchedAtLogin: launchedAtLogin)
-        // 用户手动从 Dock / 应用程序启动时展示主窗口；登录自启动时不弹窗
-        if !launchedAtLogin {
+        // 用户手动从 Dock / 应用程序启动时展示主窗口；登录自启动或带 --no-settings 参数时不弹窗
+        let skipSettings = CommandLine.arguments.contains("--no-settings")
+        if !launchedAtLogin && !skipSettings {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 if PetController.shared.settingsWindow == nil {
                     PetController.shared.openSettingsWindow()

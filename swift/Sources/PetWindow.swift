@@ -72,6 +72,14 @@ final class PetView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeScreenNotification, object: nil)
+        if let win = window {
+            NotificationCenter.default.addObserver(self, selector: #selector(windowScreenChanged(_:)), name: NSWindow.didChangeScreenNotification, object: win)
+        }
+        syncVideoLayout()
+    }
+
+    @objc private func windowScreenChanged(_ note: Notification) {
         syncVideoLayout()
     }
 
@@ -81,6 +89,11 @@ final class PetView: NSView {
     }
 
     private func syncVideoLayout() {
+        if window != nil {
+            videoPlayer.attach(to: self)
+        } else {
+            videoPlayer.detach()
+        }
         guard stageView.bounds.width > 0, stageView.bounds.height > 0 else { return }
         let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         videoPlayer.updateContainerLayout(bounds: stageView.bounds, scale: backing * 1.2)
@@ -170,7 +183,7 @@ final class PetView: NSView {
         let rgb: (CGFloat, CGFloat, CGFloat)
         switch id {
         case "claude": rgb = (1.0, 0.66, 0.46)
-        case "gpt": rgb = (0.48, 0.90, 0.74)
+        case "gpt": rgb = (0.72, 0.84, 1.0)
         case "gemini": rgb = (0.74, 0.60, 1.0)
         default: rgb = (0.48, 0.72, 1.0)
         }
@@ -668,9 +681,9 @@ final class PetView: NSView {
         }
     }
 
-    func playVideo(url: URL, alphaURL: URL?, loop: Bool, crop: CGRect?, onEnded: @escaping () -> Void) {
+    func playVideo(url: URL, alphaURL: URL?, loop: Bool, crop: CGRect?, combined: Bool = false, onEnded: @escaping () -> Void) {
         videoPlayer.play(url: url, alphaURL: alphaURL, loop: loop,
-                         crop: crop ?? CGRect(x: 0, y: 0, width: 1, height: 1), onEnded: onEnded)
+                         crop: crop ?? CGRect(x: 0, y: 0, width: 1, height: 1), combined: combined, onEnded: onEnded)
     }
 
     func pauseVideo() {
@@ -680,6 +693,11 @@ final class PetView: NSView {
 
     func resumeVideo() {
         videoPlayer.resume()
+    }
+
+    func stopVideo() {
+        stopRotationTimer()
+        videoPlayer.stop()
     }
 
     // ---------- 鼠标交互 ----------

@@ -174,10 +174,11 @@ Animal Crossing 风格的暖色手账面板：顶部是当前活跃角色、台�
 - **Electron 版**：`OpenMoyu.app`（Web 技术，直接播放透明 WebM）
 - **Swift 原生版**：`OpenMoyu.app`（AppKit/SwiftUI + 自研透明视频播放器，目标是把 Intel 机型资源占用压到最低）
   - 用 `AVAssetReader`（VideoToolbox 硬件解码）读取 `.mov`，拿到 `CVPixelBuffer` 的 IOSurface 零拷贝纹理，再经 Metal shader 直接绘制到 `CAMetalLayer`，不再经过 AVPlayer / AVPlayerLayer / CoreAnimation 的透明视频合成链路
-  - 新版高清 DeepSeek 素材拆成「不透明 HEVC 颜色层（yuv420p）+ 独立灰度 alpha 层」两个文件：把透明通道作为 yuv420p 的 Y 平面编码，解码后走原生 420v 硬件格式，在 Metal shader 里做 YUV→RGB 与 alpha 合成，避开 Intel 上 HEVC-alpha 慢路径和 BGRA 软件转换；慢动作片段（待机 / 思考 / 等待 / 整理 / 出错 / 写毛笔字等）降到 15fps，其它保持 30fps
+  - 新版高清 DeepSeek 素材（鲸鱼娘）使用「单流拼帧」HEVC：把颜色 YUV 与灰度 alpha 并排拼进同一个 yuv420p 帧（左半颜色 Y、右半 alpha Y，色度复用左侧），只开一个 VideoToolbox 解码会话；相比原来的颜色层 + alpha 层双流（其余角色仍在用），解码会话、读取线程和 IPC 开销减半，Metal shader 同时支持两种素材格式；素材统一为 24fps，播放时钟按屏幕刷新率对齐（能整除 24 的 120/144Hz 屏走 24fps，60Hz 屏保留 60Hz vsync 的 3:2 节奏；低帧率模式隔帧到约 12fps）
+  - 早期 HEVC with Alpha 单文件路径（把透明通道作为独立 alpha 层编码、AVAssetReader 解成 32BGRA）在 Intel 机器上实测解码辅助进程明显更慢，现已只保留给旧版低清拖拽素材（a101）使用
   - 每条新版高清动画按整段 alpha 并集包围盒记录裁剪框（`tools/crops.json`），转码时直接裁掉透明画布再编码，播放时再按裁剪框摆回原画布位置；既减少解码像素量，又缩小 GPU 填充面积与 WindowServer 合成脏区域
   - 双显卡 Intel Mac 上优先选择低功耗 / 核显设备，并声明 `NSSupportsAutomaticGraphicsSwitching`，避免唤醒独显
-  - 旧版 109 条 DeepSeek 素材（960×540 / 24fps）仍走 HEVC-alpha 单文件 + BGRA 路径
+  - 旧版低清 DeepSeek 拖拽素材（960×540 / 24fps）仍走 HEVC-alpha 单文件 + BGRA 路径
   - 设置窗口使用独立的 `SettingsStore` 发布源，只跟随设置数据变化，不被桌宠每秒状态刷新拖累重绘
 
 ## 性能实测
@@ -247,7 +248,7 @@ npm run package:mac         # 产出 dist/OpenMoyu.app
 python3 tools/despill-webm.py <原始.webm> <输出.webm> [--crf 28]
 
 # Swift 原生版（在 Mac mini 上编译 universal：Apple Silicon + Intel）
-python3 tools/build-swift-assets.py   # 生成 assets/swift（新版为颜色层 + alpha 层双 mov，旧版为 HEVC-alpha mov；读取 tools/crops.json）
+python3 tools/build-swift-assets.py   # 生成 assets/swift（DeepSeek 高清动作为单流拼帧 mov，其余角色为颜色层 + alpha 层双 mov，旧版为 HEVC-alpha mov；读取 tools/crops.json）
 bash tools/package-swift.sh           # 产出 dist/OpenMoyu.app
 ```
 

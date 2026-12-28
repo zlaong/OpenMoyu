@@ -61,7 +61,11 @@ final class PetController: NSObject, ObservableObject {
     let petView = PetView(frame: NSRect(x: 0, y: 0, width: 416, height: 372))
     var settingsWindow: NSWindow?
     var mousePollTimer: Timer?
+    private var mousePollNear = false
     var localMouseMonitor: Any?
+    var pollTask: Task<Void, Never>?
+    var metaTask: Task<Void, Never>?
+    var isSystemSuspended = false
 
     // 网络 / 状态机
     struct SessionMeta { var title: String = "未命名会话"; var model: String = ""; var agent: String = ""; var parentID: String = "" }
@@ -212,7 +216,7 @@ final class PetController: NSObject, ObservableObject {
                 model: self.config.sayModel,
                 apiKey: self.config.sayApiKey,
                 cadence: self.config.sayCadence,
-                visible: self.config.petVisible && !self.autoHidden
+                visible: self.config.petVisible && !self.autoHidden && !self.isSystemSuspended
             )
         }
         talker.snapshotProvider = { [weak self] in self?.buildSpeechSnapshot() }
@@ -225,37 +229,171 @@ final class PetController: NSObject, ObservableObject {
             self?.recordTalkUsage(model: model, usage: usage)
         }
 
-        tickTimer = Timer.scheduledTimer(timeInterval: T_TICK, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
-        RunLoop.main.add(tickTimer!, forMode: .common)
-
-        Task { @MainActor in
-            await syncSessionsMeta()
-            await syncActive(force: true)
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-                await syncActive()
-            }
-        }
-        Task { @MainActor in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 20_000_000_000)
-                await syncSessionsMeta()
-            }
-        }
-        sseTask = Task { @MainActor in
-            await runEventStream()
-        }
+        startTickTimer()
+        startNetworkLoops()
+        installSystemSleepObservers()
         refreshLoginStatusAsync()
         updateSettingsSnapshot()
         publishState(force: true)
+        if Self.isSystemLockedOrAsleep() {
+            suspendForSystemSleep()
+        }
     }
 
     func stop() {
         tickTimer?.invalidate()
+        tickTimer = nil
+        pollTask?.cancel()
+        metaTask?.cancel()
         sseTask?.cancel()
-        mousePollTimer?.invalidate()
-        mousePollTimer = nil
+        sseTask = nil
+        stopMousePollTimer()
+        menuBarTimer?.invalidate()
+        menuBarTimer = nil
+        cancelResumeCheck()
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        DistributedNotificationCenter.default().removeObserver(self)
         if let m = localMouseMonitor { NSEvent.removeMonitor(m) }
+    }
+
+    private func startTickTimer() {
+        tickTimer?.invalidate()
+        let timer = Timer(timeInterval: T_TICK, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
+        timer.tolerance = 0.02
+        RunLoop.main.add(timer, forMode: .common)
+        tickTimer = timer
+    }
+
+    private func startNetworkLoops() {
+        pollTask?.cancel()
+        pollTask = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            await self.syncSessionsMeta()
+            if Task.isCancelled { return }
+            await self.syncActive(force: true)
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                if Task.isCancelled { break }
+                await self.syncActive()
+            }
+        }
+        metaTask?.cancel()
+        metaTask = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                if Task.isCancelled { break }
+                await self.syncSessionsMeta()
+            }
+        }
+        startSSELoop()
+    }
+
+    private func startSSELoop() {
+        sseTask?.cancel()
+        sseTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.runEventStream()
+        }
+    }
+
+    // MARK: - 锁屏 / 休眠暂停
+    private func installSystemSleepObservers() {
+        let wc = NSWorkspace.shared.notificationCenter
+        wc.addObserver(self, selector: #selector(onSystemSleep), name: NSWorkspace.willSleepNotification, object: nil)
+        wc.addObserver(self, selector: #selector(onSystemWake), name: NSWorkspace.didWakeNotification, object: nil)
+        wc.addObserver(self, selector: #selector(onSystemSleep), name: NSWorkspace.screensDidSleepNotification, object: nil)
+        wc.addObserver(self, selector: #selector(onSystemWake), name: NSWorkspace.screensDidWakeNotification, object: nil)
+        wc.addObserver(self, selector: #selector(onSystemSleep), name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+        wc.addObserver(self, selector: #selector(onSystemWake), name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        let dc = DistributedNotificationCenter.default()
+        dc.addObserver(self, selector: #selector(onSystemSleep), name: NSNotification.Name("com.apple.screenIsLocked"), object: nil)
+        dc.addObserver(self, selector: #selector(onSystemWake), name: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil)
+    }
+
+    @objc private func onSystemSleep() { suspendForSystemSleep() }
+    @objc private func onSystemWake() { attemptResumeFromSystemSleep() }
+
+    private var resumeCheckWork: DispatchWorkItem?
+
+    private static func isScreenLocked() -> Bool {
+        guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        return (dict["CGSSessionScreenIsLocked"] as? Bool) == true
+    }
+
+    private static func isSystemLockedOrAsleep() -> Bool {
+        if isScreenLocked() { return true }
+        guard !NSScreen.screens.isEmpty else { return false }
+        return NSScreen.screens.allSatisfy { screen in
+            let num = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+            return num.map { CGDisplayIsAsleep(CGDirectDisplayID($0.uint32Value)) != 0 } ?? false
+        }
+    }
+
+    private func cancelResumeCheck() {
+        resumeCheckWork?.cancel()
+        resumeCheckWork = nil
+    }
+
+    private func scheduleResumeCheck() {
+        cancelResumeCheck()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.isSystemSuspended else { return }
+            self.resumeCheckWork = nil
+            self.attemptResumeFromSystemSleep(afterWakeEvent: false)
+        }
+        resumeCheckWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: work)
+    }
+
+    /// 唤醒通知可能在锁屏标记清除前到达；只要仍锁屏就每 2 秒复查，避免永久停在暂停态
+    private func attemptResumeFromSystemSleep(afterWakeEvent: Bool = true) {
+        guard isSystemSuspended else { return }
+        guard !Self.isScreenLocked() else {
+            scheduleResumeCheck()
+            return
+        }
+        // 定时复查时确认屏幕真的醒了；唤醒事件本身刚到时屏幕状态可能还没翻转，直接恢复避免画面停顿
+        if !afterWakeEvent && Self.isSystemLockedOrAsleep() {
+            scheduleResumeCheck()
+            return
+        }
+        cancelResumeCheck()
+        isSystemSuspended = false
+        startTickTimer()
+        startNetworkLoops()
+        syncMousePollTimer()
+        if config.petVisible, !autoHidden, let cur = lastState, let def = manifest.skins[effectiveSkinId] {
+            petView.playMoodClip(cur.mood, def: def, force: true)
+        }
+        lastPublishKey = ""
+        publishState(force: true)
+        refreshTray(state: lastState)
+    }
+
+    func suspendForSystemSleep() {
+        guard !isSystemSuspended else { return }
+        isSystemSuspended = true
+        tickTimer?.invalidate()
+        tickTimer = nil
+        stopMousePollTimer()
+        menuBarTimer?.invalidate()
+        menuBarTimer = nil
+        menuBarMood = nil
+        menuBarFrame = false
+        pollTask?.cancel()
+        pollTask = nil
+        metaTask?.cancel()
+        metaTask = nil
+        sseTask?.cancel()
+        sseTask = nil
+        sseConnected = false
+        cancelIdleLife()
+        // 真正停掉解码队列与阅读器，锁屏期间只保留低频解锁复查
+        petView.stopVideo()
+        if let p = menuPanel, p.isVisible { hideMenuPanel() }
+        lastPublishKey = ""
+        scheduleResumeCheck()
     }
 
     func loadManifest() {
@@ -367,13 +505,8 @@ final class PetController: NSObject, ObservableObject {
         lastActiveTitle = ""
         lastActiveModel = ""
         publishState(force: true)
-        Task { @MainActor in
-            await syncSessionsMeta()
-            await syncActive(force: true)
-        }
-        sseTask = Task { @MainActor in
-            await runEventStream()
-        }
+        guard !isSystemSuspended else { return }
+        startNetworkLoops()
     }
 
     func saveConfig() {
@@ -717,6 +850,8 @@ final class PetController: NSObject, ObservableObject {
             syncedOnce = true
             if force { publishState(force: true) }
         } catch {
+            // 锁屏暂停时任务会被取消，取消不是连接失败
+            if Task.isCancelled { return }
             if !sseConnected { markError(error) }
         }
     }
@@ -1548,6 +1683,7 @@ final class PetController: NSObject, ObservableObject {
     }
 
     func publishState(force: Bool = false) {
+        guard !isSystemSuspended else { return }
         let now = nowSec()
         let st = buildState(now: now)
         let modelsKey = st.activeModels.map { "\($0.skinId):\($0.count)" }.joined(separator: ",")
@@ -1565,8 +1701,8 @@ final class PetController: NSObject, ObservableObject {
             if autoHidden && Self.activeMoods.contains(st.mood) {
                 wakeFromHibernate(manual: false)
             }
-            // 拖拽中只保移动流畅：气泡、字幕等状态刷新等松手后再补
-            if !petView.dragging {
+            // 拖拽中只保移动流畅：气泡、字幕等状态刷新等松手后再补；休眠隐藏时也不要启动隐藏窗口里的视频
+            if !autoHidden && !petView.dragging {
                 petView.apply(state: st, manifest: manifest)
             }
             refreshTray(state: st)
@@ -1634,6 +1770,7 @@ final class PetController: NSObject, ObservableObject {
         guard config.petVisible, !autoHidden else { return }
         autoHidden = true
         cancelIdleLife()
+        syncMousePollTimer()
         petView.playLeaveTransition()
         if let win = petWindow {
             NSAnimationContext.runAnimationGroup({ ctx in
@@ -1645,7 +1782,7 @@ final class PetController: NSObject, ObservableObject {
                     guard let self = self, let win = win else { return }
                     if self.autoHidden {
                         win.orderOut(nil)
-                        self.petView.pauseVideo()
+                        self.petView.stopVideo()
                     }
                     win.alphaValue = 1
                 }
@@ -1659,6 +1796,7 @@ final class PetController: NSObject, ObservableObject {
     func wakeFromHibernate(manual: Bool) {
         guard autoHidden else { return }
         autoHidden = false
+        syncMousePollTimer()
         guard config.petVisible, let win = petWindow else {
             refreshTray(state: lastState)
             updateSettingsSnapshot(state: lastState)
@@ -1756,6 +1894,7 @@ final class PetController: NSObject, ObservableObject {
     // MARK: - 视频播放
 
     func playClip(_ name: String?, loop: Bool, onEnded: (() -> Void)?) {
+        guard !isSystemSuspended else { return }
         petView.stopRotationTimer()
         guard let name = name, let def = manifest.skins[effectiveSkinId] else { return }
         guard let rel = def.files[name], let url = mediaURL(rel) else { return }
@@ -1766,10 +1905,11 @@ final class PetController: NSObject, ObservableObject {
             crop = CGRect(x: arr[0], y: arr[1], width: arr[2], height: arr[3])
         }
         var alphaURL: URL?
-        if let arel = def.alphaFiles?[name] {
+        let combined = def.usesCombined(name)
+        if !combined, let arel = def.alphaFiles?[name] {
             alphaURL = mediaURL(arel)
         }
-        petView.playVideo(url: url, alphaURL: alphaURL, loop: loop, crop: crop) { [weak self] in
+        petView.playVideo(url: url, alphaURL: alphaURL, loop: loop, crop: crop, combined: combined) { [weak self] in
             guard let self = self, self.clipGen == gen else { return }
             onEnded?()
         }
@@ -2059,6 +2199,7 @@ final class PetController: NSObject, ObservableObject {
         config.petVisible = visible
         saveConfig()
         autoHidden = false
+        syncMousePollTimer()
         if visible {
             cancelIdleLife()
             if let win = petWindow {
@@ -2076,7 +2217,7 @@ final class PetController: NSObject, ObservableObject {
         } else {
             cancelIdleLife()
             petWindow?.orderOut(nil)
-            petView.pauseVideo()
+            petView.stopVideo()
         }
         refreshTray(state: lastState)
         updateSettingsSnapshot()
@@ -2241,12 +2382,13 @@ final class PetController: NSObject, ObservableObject {
         guard let win = petWindow, let obj = note.object as? NSWindow, obj === win else { return }
         let visible = win.occlusionState.contains(.visible)
         if visible {
-            // 桌宠重新可见时恢复当前状态动作（处于休眠退场时由唤醒流程处理）
-            if !autoHidden, config.petVisible, let cur = lastState, let def = manifest.skins[effectiveSkinId] {
+            // 桌宠重新可见时恢复当前状态动作（休眠退场或锁屏暂停时由各自恢复流程处理）
+            if !isSystemSuspended, !autoHidden, config.petVisible, let cur = lastState, let def = manifest.skins[effectiveSkinId] {
                 petView.playMoodClip(cur.mood, def: def, force: true)
             }
         } else if !autoHidden {
-            petView.pauseVideo()
+            // 被遮挡时真正停止解码队列，恢复可见时会重新播放当前动作
+            petView.stopVideo()
         }
     }
 
@@ -2272,17 +2414,39 @@ final class PetController: NSObject, ObservableObject {
 
     func installMouseMonitors() {
         // 不用全局 mouseMoved 监听：鼠标在系统里任何地方移动都会把主线程叫醒处理事件。
-        // 改成 20Hz 轻量轮询位置，只在进入/离开桌宠可点区域时切换窗口的点击穿透。
-        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
-            guard let self = self, let win = self.petWindow, self.config.petVisible, !self.autoHidden else { return }
-            self.updateMouseAtScreen(NSEvent.mouseLocation)
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        mousePollTimer = timer
+        // 平时 8Hz 轻量轮询位置，鼠标靠近桌宠时临时提速到 20Hz，只在进入/离开可点区域时切换点击穿透。
+        syncMousePollTimer()
         localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved]) { [weak self] event in
             self?.scheduleMouseCheck(NSEvent.mouseLocation)
             return event
         }
+    }
+
+    private func startMousePollTimer(near: Bool) {
+        mousePollTimer?.invalidate()
+        let interval = near ? 0.05 : 0.125
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            guard let self, self.config.petVisible, !self.autoHidden, !self.isSystemSuspended else { return }
+            self.updateMouseAtScreen(NSEvent.mouseLocation)
+        }
+        timer.tolerance = near ? 0.01 : 0.03
+        RunLoop.main.add(timer, forMode: .common)
+        mousePollTimer = timer
+        mousePollNear = near
+    }
+
+    private func stopMousePollTimer() {
+        mousePollTimer?.invalidate()
+        mousePollTimer = nil
+        mousePollNear = false
+    }
+
+    func syncMousePollTimer() {
+        guard config.petVisible, !autoHidden, !isSystemSuspended else {
+            stopMousePollTimer()
+            return
+        }
+        if mousePollTimer == nil { startMousePollTimer(near: false) }
     }
 
     private func scheduleMouseCheck(_ loc: NSPoint) {
@@ -2297,7 +2461,13 @@ final class PetController: NSObject, ObservableObject {
     }
 
     func updateMouseAtScreen(_ screenPoint: NSPoint) {
-        guard let win = petWindow, config.petVisible else { return }
+        guard let win = petWindow, config.petVisible, !autoHidden, !isSystemSuspended else { return }
+        // 靠近桌宠时提速轮询，离开后再降回 8Hz（带回差避免边界抖动）
+        let hoverMargin: CGFloat = mousePollNear ? 100 : 60
+        let near = win.frame.insetBy(dx: -hoverMargin, dy: -hoverMargin).contains(screenPoint)
+        if near != mousePollNear {
+            startMousePollTimer(near: near)
+        }
         let localInWindow = win.convertPoint(fromScreen: screenPoint)
         let localInView = petView.convert(localInWindow, from: nil)
         let over = petView.isInHitArea(localInView)

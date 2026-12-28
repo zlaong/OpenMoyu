@@ -12,6 +12,7 @@ private struct ActionPreviewPlayer: NSViewRepresentable {
     let token: Int
     let lowFrameRate: Bool
     let simpleShadow: Bool
+    let combined: Bool
 
     func makeNSView(context: Context) -> PreviewVideoNSView {
         PreviewVideoNSView()
@@ -20,7 +21,7 @@ private struct ActionPreviewPlayer: NSViewRepresentable {
     func updateNSView(_ nsView: PreviewVideoNSView, context: Context) {
         nsView.lowFrameRate = lowFrameRate
         nsView.simpleShadow = simpleShadow
-        nsView.play(url: url, alphaURL: alphaURL, loop: loop, crop: crop, token: token)
+        nsView.play(url: url, alphaURL: alphaURL, loop: loop, crop: crop, token: token, combined: combined)
     }
 }
 
@@ -49,6 +50,7 @@ private final class PreviewVideoNSView: NSView {
 
     deinit {
         observers.forEach { NotificationCenter.default.removeObserver($0) }
+        player.detach()
         player.stop()
     }
 
@@ -58,19 +60,22 @@ private final class PreviewVideoNSView: NSView {
         observers.removeAll()
         guard let win = window else {
             // 切到其他设置页或关闭窗口时彻底停下解码，别让预览和桌宠同时播两条视频
+            player.detach()
             player.stop()
             currentKey = ""
             shouldPlay = false
             return
         }
+        player.attach(to: self)
         let names: [Notification.Name] = [
             NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
             NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification,
-            NSWindow.didResignKeyNotification, NSWindow.willCloseNotification,
+            NSWindow.didResignKeyNotification, NSWindow.willCloseNotification, NSWindow.didChangeScreenNotification,
             NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
         ]
         for name in names {
             let token = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.updateLayout()
                 self?.syncPlaybackState()
             }
             observers.append(token)
@@ -90,6 +95,7 @@ private final class PreviewVideoNSView: NSView {
     }
 
     private func updateLayout() {
+        player.updateFrameRate(for: window?.screen)
         let b = bounds
         guard b.width > 0, b.height > 0 else { return }
         let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
@@ -107,14 +113,14 @@ private final class PreviewVideoNSView: NSView {
         }
     }
 
-    func play(url: URL, alphaURL: URL?, loop: Bool, crop: CGRect?, token: Int) {
-        let key = "\(url.path)|\(alphaURL?.path ?? "")|\(loop)|\(token)"
+    func play(url: URL, alphaURL: URL?, loop: Bool, crop: CGRect?, token: Int, combined: Bool = false) {
+        let key = "\(url.path)|\(alphaURL?.path ?? "")|\(combined)|\(loop)|\(token)"
         guard key != currentKey else { return }
         currentKey = key
         currentCrop = crop ?? CGRect(x: 0, y: 0, width: 1, height: 1)
         shouldPlay = true
         updateLayout()
-        player.play(url: url, alphaURL: alphaURL, loop: loop, crop: currentCrop) {}
+        player.play(url: url, alphaURL: alphaURL, loop: loop, crop: currentCrop, combined: combined) {}
         syncPlaybackState()
     }
 }
@@ -520,7 +526,7 @@ struct SettingsView: View {
                     if let action = currentAction, let clip = clipInfo(skinId: skin, clipName: action.clipName) {
                         ActionPreviewPlayer(
                             url: clip.url, alphaURL: clip.alphaURL, loop: true, crop: clip.crop, token: previewToken,
-                            lowFrameRate: snap.lowFrameRate, simpleShadow: snap.simpleShadow
+                            lowFrameRate: snap.lowFrameRate, simpleShadow: snap.simpleShadow, combined: clip.combined
                         )
                             .frame(width: 320, height: 180)
                     } else {
@@ -739,18 +745,19 @@ struct SettingsView: View {
         return list
     }
 
-    private func clipInfo(skinId: String, clipName: String) -> (url: URL, alphaURL: URL?, crop: CGRect?)? {
+    private func clipInfo(skinId: String, clipName: String) -> (url: URL, alphaURL: URL?, crop: CGRect?, combined: Bool)? {
         guard let def = app.manifest.skins[skinId] else { return nil }
         guard let rel = def.files[clipName], let url = app.mediaURL(rel) else { return nil }
+        let combined = def.usesCombined(clipName)
         var alphaURL: URL?
-        if let arel = def.alphaFiles?[clipName] {
+        if !combined, let arel = def.alphaFiles?[clipName] {
             alphaURL = app.mediaURL(arel)
         }
         var crop: CGRect?
         if let arr = def.crops?[clipName], arr.count == 4 {
             crop = CGRect(x: arr[0], y: arr[1], width: arr[2], height: arr[3])
         }
-        return (url, alphaURL, crop)
+        return (url, alphaURL, crop, combined)
     }
 
     // MARK: 桌宠设置

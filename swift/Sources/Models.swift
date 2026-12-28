@@ -160,12 +160,17 @@ struct SkinDef: Codable {
     let modelLabel: String
     let files: [String: String]
     let alphaFiles: [String: String]?
+    let combined: [String]?
     let clips: SkinClips
     let clicks: [String]
     let random: [String]
     let crops: [String: [Double]]?
     let clipPools: [String: [String]]?
     let durations: [String: Double]?
+
+    func usesCombined(_ clip: String) -> Bool {
+        combined?.contains(clip) ?? false
+    }
 }
 
 struct SkinManifest: Codable {

@@ -17,6 +17,13 @@ private struct GlowUniforms {
     var ground: SIMD4<Float>
 }
 
+/// CADisplayLink 会强持有 target，用弱引用代理避免和播放器形成引用环
+private final class VideoDisplayLinkProxy: NSObject {
+    weak var player: TransparentVideoPlayer?
+    init(_ player: TransparentVideoPlayer) { self.player = player }
+    @objc func fire(_ link: CADisplayLink) { player?.displayLinkFired(link) }
+}
+
 final class TransparentVideoPlayer: NSObject {
     /// 容器层：内部维护两块 CAMetalLayer 做双缓冲，切动画时新画面渲染完成后再原子替换，避免旧画面被新裁剪框拉伸抖动
     let layer: CALayer
@@ -24,6 +31,7 @@ final class TransparentVideoPlayer: NSObject {
     private struct QueuedFrame {
         let color: CVPixelBuffer
         let alpha: CVPixelBuffer?
+        let combined: Bool
         let time: Double
     }
 
@@ -31,13 +39,16 @@ final class TransparentVideoPlayer: NSObject {
     private let commandQueue: MTLCommandQueue
     private let pipelineLegacy: MTLRenderPipelineState
     private let pipelineYUV: MTLRenderPipelineState
+    private let pipelineYUVCombined: MTLRenderPipelineState
     private var textureCache: CVMetalTextureCache?
 
     private let decodeQueue = DispatchQueue(label: "com.zlaong.openmoyu.video.decode", qos: .userInteractive)
     private let renderQueue = DispatchQueue(label: "com.zlaong.openmoyu.video.render", qos: .userInteractive)
     private let scheduleLock = NSLock()
     private var tickScheduled = false
-    private var displayLink: CVDisplayLink?
+    private var displayLink: CADisplayLink?
+    private var displayLinkProxy: VideoDisplayLinkProxy?
+    private weak var displayLinkView: NSView?
     private let cond = NSCondition()
     private var frames: [QueuedFrame] = []
     private var pending: QueuedFrame?
@@ -53,6 +64,7 @@ final class TransparentVideoPlayer: NSObject {
     private var pausedAt: CFTimeInterval = 0
     private var lastTickWall: CFTimeInterval = 0
     private var active = false
+    private var playbackFinished = false
     private var onEnded: (() -> Void)?
 
     private let maxQueuedFrames = 6
@@ -235,6 +247,86 @@ final class TransparentVideoPlayer: NSObject {
             float4 sh = float4(0.16 * gs, 0.12 * gs, 0.09 * gs, gs);
             return sh + outc * (1.0 - sh.a);
         }
+
+        inline float alphaYUVCombined(texture2d<float> texY, float2 uv) {
+            if (!uvIn(uv)) { return 0.0; }
+            float2 p = float2(0.5 + 0.5 * uv.x, uv.y);
+            return clamp((texY.sample(s, p).r - 16.0 / 255.0) * (255.0 / 219.0), 0.0, 1.0);
+        }
+        inline float alphaStageYUVCombined(texture2d<float> texY, float2 stageUv, float4 place) {
+            float px = 0.5 + (stageUv.x - 0.5) / 1.2;
+            float py = stageUv.y / 1.2;
+            float2 cuv = float2((px - place.x) / place.z, 1.0 - (py - place.y) / place.w);
+            return alphaYUVCombined(texY, cuv);
+        }
+        inline float glowYUVCombined(texture2d<float> texY, float2 uv, float2 step) {
+            float acc = 0.0;
+            for (int i = 0; i < 8; i++) {
+                float2 o = kGlowDirs[i] * step;
+                acc += alphaYUVCombined(texY, uv + o * 0.55);
+                acc += alphaYUVCombined(texY, uv + o);
+            }
+            return acc / 16.0;
+        }
+        inline float groundAlphaCombined(float2 uv, GlowU u, texture2d<float> texY) {
+            float2 p = u.place.xy + float2(uv.x * u.place.z, (1.0 - uv.y) * u.place.w);
+            float2 d = float2(0.5 + (p.x - 0.5) * 1.2, p.y * 1.2);
+            float2 q = (d - u.ground.xy) / u.ground.zw;
+            float r2 = dot(q, q);
+            if (r2 >= 1.0) { return 0.0; }
+            float mask = (1.0 - r2) * (1.0 - r2);
+            float foot = 0.0;
+            if (u.step.w > 0.5) {
+                float sx = 9.0 / 344.0;
+                float sy = 4.0 / 194.0;
+                float2 c = u.ground.xy;
+                float acc = 0.0;
+                acc += alphaStageYUVCombined(texY, c, u.place);
+                acc += alphaStageYUVCombined(texY, float2(c.x + sx, c.y), u.place);
+                acc += alphaStageYUVCombined(texY, float2(c.x - sx, c.y), u.place);
+                acc += alphaStageYUVCombined(texY, float2(c.x, c.y + sy), u.place);
+                acc += alphaStageYUVCombined(texY, float2(c.x, c.y - sy), u.place);
+                foot = acc / 5.0;
+            } else {
+                float acc = 0.0;
+                for (int iy = -1; iy <= 1; iy++) {
+                    for (int ix = -2; ix <= 2; ix++) {
+                        float2 sp = float2(u.ground.x + float(ix) * (9.0 / 344.0),
+                                           u.ground.y + float(iy) * (4.0 / 194.0));
+                        acc += alphaStageYUVCombined(texY, sp, u.place);
+                    }
+                }
+                foot = acc / 15.0;
+            }
+            return clamp(mask * foot * 0.85, 0.0, 0.30);
+        }
+        fragment float4 fyuvCombined(VOut in [[stage_in]],
+                                     texture2d<float> texY [[texture(0)]],
+                                     texture2d<float> texUV [[texture(1)]],
+                                     constant GlowU &u [[buffer(0)]]) {
+            float2 uv = (in.uv - u.rect.xy) / u.rect.zw;
+            float4 base = float4(0.0);
+            if (uvIn(uv)) {
+                float2 cuv = float2(uv.x * 0.5, uv.y);
+                float y = texY.sample(s, cuv).r;
+                float2 cbcr = texUV.sample(s, cuv).rg;
+                float yy = (y - 16.0 / 255.0) * (255.0 / 219.0);
+                float cb = (cbcr.x - 128.0 / 255.0) * (255.0 / 224.0);
+                float cr = (cbcr.y - 128.0 / 255.0) * (255.0 / 224.0);
+                float3 rgb;
+                rgb.r = yy + 1.5748 * cr;
+                rgb.g = yy - 0.1873 * cb - 0.4681 * cr;
+                rgb.b = yy + 1.8556 * cb;
+                float a = alphaYUVCombined(texY, uv);
+                base = float4(clamp(rgb, 0.0, 1.0) * a, a);
+            }
+            float ga = 0.0;
+            if (u.step.z > 0.0) { ga = glowYUVCombined(texY, uv, u.step.xy); }
+            float4 outc = composeGlow(base, ga, u);
+            float gs = groundAlphaCombined(uv, u, texY);
+            float4 sh = float4(0.16 * gs, 0.12 * gs, 0.09 * gs, gs);
+            return sh + outc * (1.0 - sh.a);
+        }
         """
         let library = try! device.makeLibrary(source: src, options: nil)
         let vfn = library.makeFunction(name: "vmain")
@@ -247,6 +339,7 @@ final class TransparentVideoPlayer: NSObject {
         }
         self.pipelineLegacy = makePipeline("flegacy")
         self.pipelineYUV = makePipeline("fyuv")
+        self.pipelineYUVCombined = makePipeline("fyuvCombined")
 
         let container = CALayer()
         container.isOpaque = false
@@ -272,42 +365,72 @@ final class TransparentVideoPlayer: NSObject {
         self.metalLayers = created
         super.init()
         CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &textureCache)
-        var link: CVDisplayLink?
-        CVDisplayLinkCreateWithActiveCGDisplays(&link)
-        if let link = link {
-            CVDisplayLinkSetOutputCallback(link, { _, _, inOutputTime, _, _, ctx -> CVReturn in
-                guard let ctx = ctx else { return kCVReturnSuccess }
-                let player = Unmanaged<TransparentVideoPlayer>.fromOpaque(ctx).takeUnretainedValue()
-                player.scheduleTick(outputTime: inOutputTime.pointee)
-                return kCVReturnSuccess
-            }, Unmanaged.passUnretained(self).toOpaque())
-            self.displayLink = link
-        }
     }
 
     deinit {
-        if let dl = displayLink, CVDisplayLinkIsRunning(dl) { CVDisplayLinkStop(dl) }
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    /// 绑定到桌宠视图：使用视图自带的显示时钟，跟随屏幕刷新同步
+    func attach(to view: NSView) {
+        if displayLinkView === view, displayLink != nil {
+            updateFrameRate(for: view.window?.screen)
+            return
+        }
+        displayLink?.invalidate()
+        displayLink = nil
+        displayLinkView = view
+        let proxy = VideoDisplayLinkProxy(self)
+        let link = view.displayLink(target: proxy, selector: #selector(VideoDisplayLinkProxy.fire(_:)))
+        link.isPaused = true
+        link.add(to: .main, forMode: .common)
+        displayLinkProxy = proxy
+        displayLink = link
+        applyFrameRate(for: view.window?.screen, to: link)
+        cond.lock()
+        let shouldRun = active && !paused
+        cond.unlock()
+        if shouldRun { startDisplayLink() }
+    }
+
+    func updateFrameRate(for screen: NSScreen?) {
+        guard let link = displayLink else { return }
+        applyFrameRate(for: screen, to: link)
+    }
+
+    private func applyFrameRate(for screen: NSScreen?, to link: CADisplayLink) {
+        let refresh = screen?.maximumFramesPerSecond ?? 60
+        // 24fps 素材只有在屏幕刷新率能整除 24（120/144/240Hz）时才能等间隔显示；
+        // 60Hz 屏强制 24 会被系统夹到 30Hz，24fps 落到 30Hz 网格上会变成不均匀的 4:2 节奏，
+        // 不如保持 60Hz 跟随 vsync，保留原本的 3:2 顺滑节奏（低帧率模式仍由 tick 丢帧到约 12fps）。
+        let rate: Float = (refresh > 0 && refresh % 24 == 0) ? 24 : Float(max(24, refresh))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: rate, maximum: rate, preferred: rate)
+    }
+
+    func detach() {
+        displayLink?.invalidate()
+        displayLink = nil
+        displayLinkProxy = nil
+        displayLinkView = nil
     }
 
     private func startDisplayLink() {
         guard let dl = displayLink else { return }
-        if !CVDisplayLinkIsRunning(dl) { CVDisplayLinkStart(dl) }
+        if dl.isPaused { dl.isPaused = false }
     }
 
     private func stopDisplayLink() {
         guard let dl = displayLink else { return }
-        if CVDisplayLinkIsRunning(dl) { CVDisplayLinkStop(dl) }
+        if !dl.isPaused { dl.isPaused = true }
     }
 
-    private func scheduleTick(outputTime ts: CVTimeStamp) {
-        var target: Double
-        if ts.hostTime != 0 {
-            target = Double(ts.hostTime) / CVGetHostClockFrequency()
-        } else if ts.videoTimeScale != 0 {
-            target = Double(ts.videoTime) / Double(ts.videoTimeScale)
-        } else {
-            target = CACurrentMediaTime() + 0.008
-        }
+    fileprivate func displayLinkFired(_ link: CADisplayLink) {
+        let target = link.targetTimestamp > 0 ? link.targetTimestamp : (link.timestamp + link.duration)
+        scheduleTick(targetTime: target)
+    }
+
+    private func scheduleTick(targetTime target: Double) {
         let now = CACurrentMediaTime()
         let lead = max(0, min(0.02, target - now))
         // 视频只有 24fps，不必每个 vsync 都派发渲染任务：只有真有帧到点（或需要结束收尾）才调度
@@ -429,7 +552,7 @@ final class TransparentVideoPlayer: NSObject {
         CATransaction.commit()
     }
 
-    func play(url: URL, alphaURL: URL?, loop: Bool, crop: CGRect, onEnded: @escaping () -> Void) {
+    func play(url: URL, alphaURL: URL?, loop: Bool, crop: CGRect, combined: Bool = false, onEnded: @escaping () -> Void) {
         // 在隐藏的备用层上按新裁剪框排版并渲染首帧，首帧真正呈现后再替换当前可见层
         let target = activeIndex < 0 ? 0 : (1 - activeIndex)
         configureLayer(target, crop: crop)
@@ -450,6 +573,7 @@ final class TransparentVideoPlayer: NSObject {
         clockStarted = false
         lastConsumedTime = -1
         decodeDone = false
+        playbackFinished = false
         paused = false
         pausedAt = 0
         lastTickWall = 0
@@ -461,7 +585,9 @@ final class TransparentVideoPlayer: NSObject {
         decodeQueue.async { [weak self] in
             autoreleasepool {
                 guard let self = self else { return }
-                if let a = alphaURL {
+                if combined {
+                    self.decodeLoopCombined(url: url, loop: loop, gen: g)
+                } else if let a = alphaURL {
                     self.decodeLoopTwoStream(colorURL: url, alphaURL: a, loop: loop, gen: g)
                 } else {
                     self.decodeLoopLegacy(url: url, loop: loop, gen: g)
@@ -482,7 +608,7 @@ final class TransparentVideoPlayer: NSObject {
 
     func resume() {
         cond.lock()
-        let shouldRun = active && !decodeDone
+        let shouldRun = active && !playbackFinished
         if paused {
             let now = CACurrentMediaTime()
             if clockStarted && pausedAt > 0 {
@@ -503,6 +629,7 @@ final class TransparentVideoPlayer: NSObject {
         frames.removeAll()
         pending = nil
         active = false
+        playbackFinished = true
         paused = true
         pausedAt = 0
         lastTickWall = 0
@@ -530,7 +657,8 @@ final class TransparentVideoPlayer: NSObject {
         defer { cond.unlock() }
         while frames.count >= maxQueuedFrames {
             if gen != g { return false }
-            cond.wait(until: Date().addingTimeInterval(0.05))
+            // 队列满时一直睡到被消费/停止/换片唤醒，不再每 50ms 轮询空转
+            cond.wait()
         }
         if gen != g { return false }
         frames.append(frame)
@@ -596,7 +724,7 @@ final class TransparentVideoPlayer: NSObject {
                         if firstPTS == nil { firstPTS = pts.isFinite ? pts : 0 }
                         let rel = baseTime + ((pts.isFinite ? pts : (firstPTS ?? 0)) - (firstPTS ?? 0))
                         lastRel = max(lastRel, rel)
-                        if !enqueue(QueuedFrame(color: pb, alpha: nil, time: rel), gen: g) {
+                        if !enqueue(QueuedFrame(color: pb, alpha: nil, combined: false, time: rel), gen: g) {
                             aborted = true
                         }
                     }
@@ -658,7 +786,63 @@ final class TransparentVideoPlayer: NSObject {
                         if firstPTS == nil { firstPTS = pts.isFinite ? pts : 0 }
                         let rel = baseTime + ((pts.isFinite ? pts : (firstPTS ?? 0)) - (firstPTS ?? 0))
                         lastRel = max(lastRel, rel)
-                        if !enqueue(QueuedFrame(color: cpb, alpha: apb, time: rel), gen: g) {
+                        if !enqueue(QueuedFrame(color: cpb, alpha: apb, combined: false, time: rel), gen: g) {
+                            aborted = true
+                        }
+                    }
+                    if ended { break }
+                    if aborted { return false }
+                }
+                if !loop {
+                    finishDecode(gen: g)
+                    return false
+                }
+                let step = clipDuration > 0 ? clipDuration : max(0.04, lastRel - baseTime + 1.0 / 24.0)
+                baseTime += step
+                return true
+            }
+        }
+    }
+
+
+    private func decodeLoopCombined(url: URL, loop: Bool, gen g: Int) {
+        let fmt = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        guard let (asset, track, dur) = loadTrack(url) else {
+            finishDecode(gen: g)
+            return
+        }
+        let clipDuration = dur
+        cond.lock()
+        if gen == g { duration = clipDuration }
+        cond.unlock()
+        var baseTime = 0.0
+        var keepRunning = true
+        while keepRunning {
+            if !isCurrent(g) { return }
+            keepRunning = autoreleasepool {
+                guard let (reader, out) = makeReader(asset: asset, track: track, format: fmt) else {
+                    finishDecode(gen: g)
+                    return false
+                }
+                defer { if reader.status == .reading { reader.cancelReading() } }
+                var firstPTS: Double?
+                var lastRel = baseTime
+                while true {
+                    if !isCurrent(g) { return false }
+                    var ended = false
+                    var aborted = false
+                    autoreleasepool {
+                        guard let sample = out.copyNextSampleBuffer() else {
+                            ended = true
+                            return
+                        }
+                        guard let pb = CMSampleBufferGetImageBuffer(sample) else { return }
+                        var pts = CMTimeGetSeconds(CMSampleBufferGetOutputPresentationTimeStamp(sample))
+                        if !pts.isFinite { pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample)) }
+                        if firstPTS == nil { firstPTS = pts.isFinite ? pts : 0 }
+                        let rel = baseTime + ((pts.isFinite ? pts : (firstPTS ?? 0)) - (firstPTS ?? 0))
+                        lastRel = max(lastRel, rel)
+                        if !enqueue(QueuedFrame(color: pb, alpha: nil, combined: true, time: rel), gen: g) {
                             aborted = true
                         }
                     }
@@ -695,9 +879,12 @@ final class TransparentVideoPlayer: NSObject {
         lastTickWall = now
         let elapsed = now - clockStart
         // 落后时直接丢弃过期帧，只保留最新应显示的帧
+        var droppedStale = false
         while frames.count >= 2 && frames[1].time <= elapsed + 0.001 {
             frames.removeFirst()
+            droppedStale = true
         }
+        if droppedStale { cond.broadcast() }
         // 低帧率模式：距上一帧不足约 1/15 秒间隔的帧直接丢弃（24 帧素材变成隔帧约 12 帧/秒）
         if lowFrameRate, lastConsumedTime >= 0 {
             let minGap = 1.0 / 15.0 - 0.004
@@ -724,14 +911,17 @@ final class TransparentVideoPlayer: NSObject {
         let targetIdx = renderIndex
         if shouldEnd {
             active = false
+            playbackFinished = true
             onEnded = nil
             cond.unlock()
-            stopDisplayLink()
+            // displayLink 只在主线程操作；切到主线程并确认没有新片段接管后再停
             DispatchQueue.main.async { [weak self] in
                 guard let self = self else { return }
                 self.cond.lock()
                 let ok = (self.gen == curGen)
+                let stillInactive = !self.active
                 self.cond.unlock()
+                if ok && stillInactive { self.stopDisplayLink() }
                 if ok { callback?() }
             }
             return
@@ -804,6 +994,29 @@ final class TransparentVideoPlayer: NSObject {
         )
         glowLock.unlock()
         enc.setFragmentBytes(&uniforms, length: MemoryLayout<GlowUniforms>.stride, index: 0)
+
+        if frame.combined {
+            guard let (cy, yTex) = planeTexture(cache, frame.color, plane: 0, format: .r8Unorm),
+                  let (cuv, uvTex) = planeTexture(cache, frame.color, plane: 1, format: .rg8Unorm) else {
+                enc.endEncoding()
+                return false
+            }
+            enc.setRenderPipelineState(pipelineYUVCombined)
+            enc.setFragmentTexture(yTex, index: 0)
+            enc.setFragmentTexture(uvTex, index: 1)
+            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            enc.endEncoding()
+            cb.present(drawable)
+            let keep = (cy, cuv, frame.color)
+            cb.addCompletedHandler { [weak self] _ in
+                withExtendedLifetime(keep) {}
+                self?.notifyFrameDone(layerIndex: layerIndex, gen: g)
+            }
+            cb.commit()
+            renderedFrames += 1
+            if renderedFrames % 120 == 0 { CVMetalTextureCacheFlush(cache, 0) }
+            return true
+        }
 
         if let aBuf = frame.alpha {
             guard let (cy, yTex) = planeTexture(cache, frame.color, plane: 0, format: .r8Unorm),

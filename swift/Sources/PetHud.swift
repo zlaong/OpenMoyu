@@ -409,10 +409,13 @@ final class FootStatusPlateView: NSView {
     func setTargetFrame(_ target: NSRect, animated: Bool) {
         layoutTarget = target
         if !animated || !hasLaidOut || frame.width < 1 || abs(frame.width - target.width) < 0.35 {
+            let first = !hasLaidOut
+            let changed = frame != target
             frame = target
             hasLaidOut = true
             layoutActive = false
-            needsDisplay = true
+            // 每秒的定时刷新在状态没变时会反复走到这里，帧没变就不重画整个状态牌
+            if first || changed { needsDisplay = true }
             if !contentActive { stopTimer() }
             return
         }
