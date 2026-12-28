@@ -25,6 +25,7 @@
     width: 100%; margin-top: 4px; padding: 8px 10px; border-radius: 9px; border: 1px solid rgba(255,255,255,.14);
     background: #0f1726; color: #eef4ff; font: inherit; font-size: 13px;
   }
+  input.secret { -webkit-text-security: disc; }
   input[type="text"]:disabled, input[type="password"]:disabled { opacity: .4; }
   .field-label { display: block; font-size: 12px; color: #c6d6ee; margin-top: 8px; }
   .conn-actions { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
@@ -66,7 +67,7 @@
         <input id="urlInput" type="text" placeholder="http://127.0.0.1:4096" autocomplete="off" spellcheck="false" />
       </label>
       <label class="field-label">服务密码
-        <input id="pwdInput" type="password" placeholder="OPENCODE_SERVER_PASSWORD（没有可留空）" autocomplete="off" />
+        <input id="pwdInput" class="secret" type="text" placeholder="OPENCODE_SERVER_PASSWORD（没有可留空）" autocomplete="off" spellcheck="false" />
       </label>
       <div class="conn-actions">
         <button id="saveConnBtn" type="button">保存并应用</button>

@@ -1104,6 +1104,59 @@ function resizePetForScale() {
   saveConfig()
 }
 
+function setupApplicationMenu() {
+  const editMenu = {
+    label: '编辑',
+    submenu: [
+      { role: 'undo', label: '撤销' },
+      { role: 'redo', label: '重做' },
+      { type: 'separator' },
+      { role: 'cut', label: '剪切' },
+      { role: 'copy', label: '复制' },
+      { role: 'paste', label: '粘贴' },
+      { role: 'selectAll', label: '全选' },
+    ],
+  }
+  const template = process.platform === 'darwin'
+    ? [
+        {
+          label: app.name,
+          submenu: [
+            { role: 'about', label: '关于 OpenMoyu' },
+            { type: 'separator' },
+            { role: 'hide', label: '隐藏 OpenMoyu' },
+            { role: 'hideOthers', label: '隐藏其他' },
+            { role: 'unhide', label: '全部显示' },
+            { type: 'separator' },
+            { role: 'quit', label: '退出 OpenMoyu' },
+          ],
+        },
+        editMenu,
+      ]
+    : [editMenu]
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+}
+
+function attachEditContextMenu(win) {
+  if (!win || win.isDestroyed()) return
+  win.webContents.on('context-menu', (_event, params) => {
+    const items = []
+    if (params.isEditable) {
+      items.push(
+        { role: 'cut', label: '剪切', enabled: params.editFlags.canCut },
+        { role: 'copy', label: '复制', enabled: params.editFlags.canCopy },
+        { role: 'paste', label: '粘贴', enabled: params.editFlags.canPaste },
+        { type: 'separator' },
+        { role: 'selectAll', label: '全选', enabled: params.editFlags.canSelectAll },
+      )
+    } else if (params.selectionText && params.selectionText.trim()) {
+      items.push({ role: 'copy', label: '复制' })
+    }
+    if (!items.length) return
+    Menu.buildFromTemplate(items).popup({ window: win })
+  })
+}
+
 function openSettingsWindow() {
   if (settingsWin && !settingsWin.isDestroyed()) {
     settingsWin.show()
@@ -1127,6 +1180,7 @@ function openSettingsWindow() {
     },
   })
   settingsWin.setMenuBarVisibility(false)
+  attachEditContextMenu(settingsWin)
   settingsWin.loadFile(path.join(__dirname, 'renderer', 'settings.html'))
   settingsWin.once('ready-to-show', () => {
     settingsWin.show()
@@ -1737,6 +1791,7 @@ function showMenubarPanel() {
   }
   positionMenubarPanel()
   sendMenubarState()
+  if (app.focus) app.focus({ steal: true })
   menubarWin.show()
   menubarWin.focus()
 }
@@ -1778,6 +1833,7 @@ function createMenubarWindow() {
   })
   menubarWin.setAlwaysOnTop(true, 'pop-up-menu')
   menubarWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  attachEditContextMenu(menubarWin)
   menubarWin.loadFile(path.join(__dirname, 'renderer', 'menubar.html'))
   menubarWin.on('blur', () => {
     if (!menubarWin || menubarWin.isDestroyed() || !menubarWin.isVisible()) return
@@ -2122,6 +2178,7 @@ process.on('uncaughtException', (err) => logError(`uncaughtException ${err?.stac
 process.on('unhandledRejection', (err) => logError(`unhandledRejection ${err?.stack || err}`))
 
 app.whenReady().then(() => {
+  setupApplicationMenu()
   if (app.dock) app.dock.hide()
   loadConfig()
   createTray()
