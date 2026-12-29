@@ -8,7 +8,7 @@
   :root {
     --brown: #6b5440;
     --brown2: #8f7560;
-    --brown3: #b09a84;
+    --brown3: #9c8670;
     --cream: #fffef8;
     --cream2: #fbf4e4;
     --paper: #fffdf7;
@@ -451,6 +451,7 @@
     font-size: 12.5px; font-weight: 700; line-height: 1.6;
   }
   .preview-bubble .mood { margin-bottom: 5px; }
+  .preview-name { margin-top: 6px; font-size: 11px; font-weight: 800; color: var(--green-deep); }
   .preview-note { margin-top: 12px; font-size: 10.5px; color: var(--brown3); font-weight: 700; line-height: 1.55; }
 
   /* ---------- 设置 ---------- */
@@ -803,6 +804,7 @@
           <h4>实时预览</h4>
           <p>调完看看她这样说合不合适</p>
           <img id="previewPet" src="pet-deepseek.png" alt="桌宠预览">
+          <div class="preview-name" id="previewName">当前预览 · 蓝毛小女仆</div>
           <div class="preview-bubble" id="previewBubble">
             <span class="mood proud" id="previewMood">得意</span>
             <div id="previewText">改完两处样式了，<em>正在跑构建验证</em>，还差最后一步。</div>
@@ -833,11 +835,6 @@
             <div class="set-row"><span>服务地址</span><span class="val">dashscope.aliyuncs.com</span></div>
             <div class="set-row"><span>模型</span><span class="val">deepseek-v4-flash</span></div>
             <div class="set-row"><span>今日 Token 输入 / 输出</span><span class="val">1.2 万 / 0.4 万</span></div>
-          </div>
-          <div class="card">
-            <div class="card-head"><div class="card-title">关于</div></div>
-            <div class="set-row"><span>版本</span><span class="val">v0.2.0</span></div>
-            <div class="set-row"><span>许可</span><span class="val">代码 MIT · 素材非商业</span></div>
           </div>
         </div>
         <div class="col-stack">
@@ -1024,7 +1021,7 @@
   var sessions = {
     s1: {
       id: 's1', title: '修复设置页密码框遮罩', model: 'DeepSeek', modelName: '蓝毛小女仆', skin: 'deepseek',
-      status: 'running', statusLabel: '进行中 · 等你确认', elapsed: '12 分 08 秒', cost: '¥0.18', stepsCount: '9 步',
+      status: 'running', statusLabel: '进行中 · 等你确认', elapsed: '12 分 08 秒', cost: '¥0.18', stepsCount: '6 步',
       tokens: '输入 38.2 万（缓存命中 61%）· 输出 1.4 万',
       conclusion: '还在进行中，当前改完两处样式，正在跑构建验证；下一步需要你确认是否允许编辑测试文件。',
       conclusionSub: '最新播报（13:11）：改完两处样式了，正在跑构建验证，还差最后一步。',
@@ -1045,7 +1042,7 @@
     },
     s2: {
       id: 's2', title: '梳理支付模块依赖并给出拆分方案', model: 'Claude', modelName: '花花娘', skin: 'claude',
-      status: 'running', statusLabel: '进行中', elapsed: '06 分 41 秒', cost: '¥0.09', stepsCount: '5 步',
+      status: 'running', statusLabel: '进行中', elapsed: '06 分 41 秒', cost: '¥0.09', stepsCount: '4 步',
       tokens: '输入 21.6 万（缓存命中 44%）· 输出 0.9 万',
       conclusion: '还在进行中，正在先画依赖图再给拆分方案，预计分两批迁移。',
       conclusionSub: '最新播报（13:03）：支付模块比预想乱，先画依赖图再拆，不然容易改出新问题。',
@@ -1064,7 +1061,7 @@
     },
     s3: {
       id: 's3', title: '排查夜间构建失败原因', model: 'GPT', modelName: '白龙娘', skin: 'gpt',
-      status: 'done', statusLabel: '已完成', elapsed: '08 分 26 秒', cost: '¥0.42', stepsCount: '14 步',
+      status: 'done', statusLabel: '已完成', elapsed: '08 分 26 秒', cost: '¥0.42', stepsCount: '5 步',
       tokens: '输入 82.8 万（缓存命中 58%）· 输出 3.1 万',
       conclusion: '夜间构建失败是缓存目录权限被改坏，已恢复并重新构建通过，没有动任何业务代码。',
       conclusionSub: '完成播报（12:46）：夜间构建找到了，是缓存目录权限被改坏，已经修好咯！',
@@ -1084,7 +1081,7 @@
     },
     s4: {
       id: 's4', title: '给 README 补充本机分发说明', model: 'DeepSeek', modelName: '蓝毛小女仆', skin: 'deepseek',
-      status: 'done', statusLabel: '已完成', elapsed: '03 分 12 秒', cost: '¥0.11', stepsCount: '6 步',
+      status: 'done', statusLabel: '已完成', elapsed: '03 分 12 秒', cost: '¥0.11', stepsCount: '3 步',
       tokens: '输入 14.2 万（缓存命中 52%）· 输出 0.6 万',
       conclusion: '在 README 新增「本机打包」与「安装」两节，并同步更新了目录结构说明。',
       conclusionSub: '完成播报（11:20）：文档补好啦，新增两节本机分发说明，目录结构也同步更新了。',
@@ -1304,7 +1301,7 @@
     var b = e.target.closest('.char');
     if (!b) return;
     $$('.char', $('#charRow')).forEach(function (x) { x.classList.toggle('active', x === b); });
-    $('#previewPet').src = 'pet-deepseek.png';
+    $('#previewName').textContent = '当前预览 · ' + b.dataset.name;
     showToast('原型演示：角色切换为「' + b.dataset.name + '」');
   });
 
