@@ -35,6 +35,7 @@ mkdir -p "$PREVIEW_APP/Contents/Resources/assets/avatars" "$PREVIEW_APP/Contents
 cp "$ROOT/assets/avatars/"*.webp "$PREVIEW_APP/Contents/Resources/assets/avatars/" 2>/dev/null || true
 cp "$ROOT/assets/avatars/"*.png "$PREVIEW_APP/Contents/Resources/assets/avatars/" 2>/dev/null || true
 cp "$ROOT/assets/design/pet.png" "$PREVIEW_APP/Contents/Resources/assets/design/pet.png" 2>/dev/null || true
+cp "$ROOT/assets/design/pet-full.png" "$PREVIEW_APP/Contents/Resources/assets/design/pet-full.png" 2>/dev/null || true
 rm -rf "$PREVIEW_APP/Contents/Resources/web"
 mkdir -p "$PREVIEW_APP/Contents/Resources/web"
 cp -R "$ROOT/swift/Web/"* "$PREVIEW_APP/Contents/Resources/web/"

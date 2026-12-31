@@ -411,34 +411,6 @@
   .report-session:hover { text-decoration: underline; }
   .empty-tip { padding: 24px; text-align: center; color: var(--brown3); font-size: 12.5px; font-weight: 700; }
 
-  var omConnMode = 'local';
-  document.addEventListener('input', function (e) {
-    var r = e.target.closest('[data-range]');
-    if (r) {
-      var lab = $('[data-range-val="' + r.dataset.range + '"]');
-      if (lab) {
-        var key = r.dataset.range;
-        lab.textContent = (key === 'glowRadius') ? r.value : (r.value + '%');
-      }
-    }
-  });
-  document.addEventListener('change', function (e) {
-    var r = e.target.closest('[data-range]');
-    if (r) {
-      var rk = r.dataset.range;
-      var rv = +r.value;
-      if (rk === 'glowIntensity') rv = rv / 100;
-      omPost('setSetting', { key: rk, value: rv });
-      return;
-    }
-    var pr = e.target.closest('[data-price]');
-    if (pr) { var pv = parseFloat(pr.value); if (!isNaN(pv)) omPost('setSetting', { key: pr.dataset.price, value: pv }); return; }
-    var t = e.target.closest('[data-text]');
-    if (t) { omPost('setSetting', { key: t.dataset.text, value: t.value }); return; }
-    var k = e.target.closest('[data-say-key]');
-    if (k && k.value) { omPost('setSetting', { key: 'sayApiKey', value: k.value }); return; }
-  });
-
   /* ---------- 角色与播报 ---------- */
   .style-layout { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 14px; align-items: start; }
   .field { margin-bottom: 14px; }
@@ -581,6 +553,9 @@
   .proto-tools { display: none !important; }
   .page-head { padding-right: 0 !important; }
   html.om-wait .window { visibility: hidden; }
+  body, .sidebar, .card, .nav-item, .page-head, .btn, .chip, .card-link, .report-session, .node-flag-btn { -webkit-user-select: none; user-select: none; }
+  input, textarea { -webkit-user-select: text; user-select: text; }
+  img { -webkit-user-drag: none; }
   .wait-none { font-size: 11.5px; font-weight: 600; color: #8f7560; line-height: 1.6; }
   .wb-range { width: 112px; accent-color: #7fb78c; }
   .set-input { width: 190px; border: 1px solid #e2d5c2; background: #fffdf7; border-radius: 7px; padding: 3px 7px; font: 600 11px -apple-system, "PingFang SC", sans-serif; color: #6b5440; text-align: right; outline: none; }
@@ -728,7 +703,7 @@
         <div class="preview-card">
           <h4>实时预览</h4>
           <p>调完看看她这样说合不合适</p>
-          <img id="previewPet" src="../assets/design/pet.png" alt="桌宠预览">
+          <img id="previewPet" src="../assets/design/pet-full.png" alt="桌宠预览">
           <div class="preview-name" id="previewName">当前预览 · 大肥鱼</div>
           <div class="hud-bubble preview-bubble" id="previewBubble">
             <span class="hud-bean normal" id="previewMood">平常</span>
@@ -824,7 +799,7 @@
     <div class="pet-mock">
       <div class="pet-mock-stage">
         <div class="hud-bubble pet-mock-bubble"><span class="hud-bean worry">担心</span>有个改动等你点头，<em>确认后我就继续</em>。</div>
-        <img src="../assets/design/pet.png" alt="">
+        <img src="../assets/design/pet-full.png" alt="">
         <div><span class="go-chip">去看看 →</span></div>
       </div>
       <div>
@@ -868,6 +843,11 @@
   $('#nav').addEventListener('click', function (e) {
     var btn = e.target.closest('.nav-item');
     if (btn) showPage(btn.dataset.page);
+  });
+
+  document.addEventListener('contextmenu', function (e) {
+    if (e.target.closest('input, textarea')) return;
+    e.preventDefault();
   });
 
   /* ---------- Toast ---------- */
@@ -1196,6 +1176,34 @@
     if (sw) { sw.classList.toggle('on'); }
   });
 
+  var omConnMode = 'local';
+  document.addEventListener('input', function (e) {
+    var r = e.target.closest('[data-range]');
+    if (r) {
+      var lab = $('[data-range-val="' + r.dataset.range + '"]');
+      if (lab) {
+        var key = r.dataset.range;
+        lab.textContent = (key === 'glowRadius') ? r.value : (r.value + '%');
+      }
+    }
+  });
+  document.addEventListener('change', function (e) {
+    var r = e.target.closest('[data-range]');
+    if (r) {
+      var rk = r.dataset.range;
+      var rv = +r.value;
+      if (rk === 'glowIntensity') rv = rv / 100;
+      omPost('setSetting', { key: rk, value: rv });
+      return;
+    }
+    var pr = e.target.closest('[data-price]');
+    if (pr) { var pv = parseFloat(pr.value); if (!isNaN(pv)) omPost('setSetting', { key: pr.dataset.price, value: pv }); return; }
+    var t = e.target.closest('[data-text]');
+    if (t) { omPost('setSetting', { key: t.dataset.text, value: t.value }); return; }
+    var k = e.target.closest('[data-say-key]');
+    if (k && k.value) { omPost('setSetting', { key: 'sayApiKey', value: k.value }); return; }
+  });
+
   /* ---------- 角色与播报 ---------- */
   var styleState = { amount: 'standard', tone: 'normal' };
   var previewTexts = {
@@ -1272,7 +1280,7 @@
   }
   function omAvatar(skin) { return '../assets/avatars/' + (skin || 'deepseek') + '.webp'; }
   function omPetImage(skin) {
-    return (skin === 'deepseek' || !skin) ? '../assets/design/pet.png' : omAvatar(skin);
+    return (skin === 'deepseek' || !skin) ? '../assets/design/pet-full.png' : omAvatar(skin);
   }
   function omStepCls(label, failed) {
     if (failed) return 'fail';

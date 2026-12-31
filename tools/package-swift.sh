@@ -61,6 +61,7 @@ fi
 if [ -f "$ROOT/assets/design/pet.png" ]; then
   mkdir -p "$OUT/Contents/Resources/assets/design"
   cp "$ROOT/assets/design/pet.png" "$OUT/Contents/Resources/assets/design/pet.png"
+  cp "$ROOT/assets/design/pet-full.png" "$OUT/Contents/Resources/assets/design/pet-full.png"
 fi
 
 cat > "$OUT/Contents/Info.plist" <<PLIST
