@@ -557,7 +557,20 @@
   input, textarea { -webkit-user-select: text; user-select: text; }
   img { -webkit-user-drag: none; }
   .wait-none { font-size: 11.5px; font-weight: 600; color: #8f7560; line-height: 1.6; }
-  .wb-range { width: 112px; accent-color: #7fb78c; }
+  .wb-range { width: 110px; }
+  /* 顶部标题固定、内容区独立滚动 */
+  .main { padding: 0; overflow: hidden; display: flex; flex-direction: column; height: 100%; }
+  .page.active { display: flex; flex-direction: column; height: 100%; min-height: 0; flex: 1 1 auto; }
+  .page-head { flex: 0 0 auto; padding: 20px 26px 12px; padding-right: 26px; }
+  .page-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 26px 22px; }
+  #todayRoot, #settingsRoot { display: flex; flex-direction: column; min-height: 0; height: 100%; flex: 1 1 auto; }
+  /* 滑块：对齐设计稿的细轨 + 绿色进度 + 白圆钮 */
+  input[type=range].wb-range { -webkit-appearance: none; appearance: none; width: 110px; height: 6px; border-radius: 999px; outline: none; cursor: pointer;
+    background: linear-gradient(to right, #a8d6ae 0%, #a8d6ae var(--pct, 50%), #e9dfcf var(--pct, 50%), #e9dfcf 100%); }
+  input[type=range].wb-range::-webkit-slider-runnable-track { height: 6px; background: transparent; border-radius: 999px; }
+  input[type=range].wb-range::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 13px; height: 13px; margin-top: -3.5px; border-radius: 50%;
+    background: #fffdf7; border: 1.5px solid #7fb78c; box-shadow: 0 1px 3px rgba(94, 70, 44, .20); cursor: pointer; }
+
   .set-input { width: 190px; border: 1px solid #e2d5c2; background: #fffdf7; border-radius: 7px; padding: 3px 7px; font: 600 11px -apple-system, "PingFang SC", sans-serif; color: #6b5440; text-align: right; outline: none; }
   .set-input:focus { border-color: #9ecfa6; }
   .set-row > span:first-child { white-space: nowrap; }
@@ -630,9 +643,11 @@
         <h1 class="page-title"><span class="leaf"></span>会话</h1>
         <p class="page-sub">从一句话结论往下翻，就能看到 AI 每一步在怎么想——发现走偏立刻回去纠正</p>
       </div>
-      <div class="sessions-layout">
-        <div class="s-list" id="sessionList"></div>
-        <div id="sessionDetail"></div>
+      <div class="page-scroll">
+        <div class="sessions-layout">
+          <div class="s-list" id="sessionList"></div>
+          <div id="sessionDetail"></div>
+        </div>
       </div>
     </section>
 
@@ -642,14 +657,16 @@
         <h1 class="page-title"><span class="leaf"></span>播报记录</h1>
         <p class="page-sub">她替你说过的每一句总结都在这里，点任意一条回到当时的会话思路</p>
       </div>
-      <div class="filter-row" id="reportFilters">
-        <button class="chip active" data-filter="all">全部</button>
-        <button class="chip" data-filter="summary">总结</button>
-        <button class="chip" data-filter="wait">等你</button>
-        <button class="chip" data-filter="done">完成</button>
-        <button class="chip" data-filter="error">出错</button>
+      <div class="page-scroll">
+        <div class="filter-row" id="reportFilters">
+          <button class="chip active" data-filter="all">全部</button>
+          <button class="chip" data-filter="summary">总结</button>
+          <button class="chip" data-filter="wait">等你</button>
+          <button class="chip" data-filter="done">完成</button>
+          <button class="chip" data-filter="error">出错</button>
+        </div>
+        <div class="card report-card" id="reportList"></div>
       </div>
-      <div class="card report-card" id="reportList"></div>
     </section>
 
     <!-- ============ 角色与播报 ============ -->
@@ -658,6 +675,7 @@
         <h1 class="page-title"><span class="leaf"></span>角色与播报</h1>
         <p class="page-sub">选谁陪着你、她多久说一次话、用什么语气说，都可以按你的工作节奏来</p>
       </div>
+      <div class="page-scroll">
       <div class="style-layout">
         <div class="col-stack">
           <div class="card">
@@ -712,6 +730,7 @@
           <div class="preview-note">话量只影响主动播报，不影响「等你确认」和「出错」这类必须让你知道的提醒。</div>
         </div>
       </div>
+      </div>
     </section>
 
     <!-- ============ 设置 ============ -->
@@ -725,15 +744,17 @@
         <h1 class="page-title"><span class="leaf"></span>关于</h1>
         <p class="page-sub">版本信息与素材署名</p>
       </div>
-      <div class="card about-hero">
-        <img src="../assets/avatars/deepseek.webp" alt="">
-        <h3>OpenMoyu</h3>
-        <p>你的 AI 娘桌面摸鱼伴侣 · 小监工工作台</p>
-        <div class="about-list">
-          <div class="set-row"><span>当前形象</span><span class="val">大肥鱼（DeepSeek）</span></div>
-          <div class="set-row"><span>版本</span><span class="val">v0.2.0</span></div>
-          <div class="set-row"><span>代码许可</span><span class="val">MIT License</span></div>
-          <div class="set-row"><span>素材许可</span><span class="val">CC BY-NC-SA 4.0 · 仅个人非商业使用</span></div>
+      <div class="page-scroll">
+        <div class="card about-hero">
+          <img src="../assets/avatars/deepseek.webp" alt="">
+          <h3>OpenMoyu</h3>
+          <p>你的 AI 娘桌面摸鱼伴侣 · 小监工工作台</p>
+          <div class="about-list">
+            <div class="set-row"><span>当前形象</span><span class="val">大肥鱼（DeepSeek）</span></div>
+            <div class="set-row"><span>版本</span><span class="val">v0.2.0</span></div>
+            <div class="set-row"><span>代码许可</span><span class="val">MIT License</span></div>
+            <div class="set-row"><span>素材许可</span><span class="val">CC BY-NC-SA 4.0 · 仅个人非商业使用</span></div>
+          </div>
         </div>
       </div>
     </section>
@@ -1180,9 +1201,15 @@
   });
 
   var omConnMode = 'local';
+  function omRangePct(el) {
+    var min = +el.min || 0, max = +el.max || 100, v = +el.value;
+    var pct = max > min ? ((v - min) / (max - min)) * 100 : 0;
+    el.style.setProperty('--pct', Math.max(0, Math.min(100, pct)) + '%');
+  }
   document.addEventListener('input', function (e) {
     var r = e.target.closest('[data-range]');
     if (r) {
+      omRangePct(r);
       var lab = $('[data-range-val="' + r.dataset.range + '"]');
       if (lab) {
         var key = r.dataset.range;
@@ -1388,6 +1415,7 @@
 
     root.innerHTML =
       '<div class="page-head"><h1 class="page-title"><span class="leaf"></span>今日</h1><p class="page-sub">' + esc(sub) + '</p></div>' +
+      '<div class="page-scroll">' +
       '<div class="stat-row">' +
         '<div class="stat"><span class="dot" style="background:#4a9cbc"></span><div><b>' + running.length + '</b><small>正在盯的会话</small></div></div>' +
         '<div class="stat"><span class="dot" style="background:#e2b23e"></span><div><b>' + waiting.length + '</b><small>等你拍板</small></div></div>' +
@@ -1395,7 +1423,8 @@
         '<div class="stat"><span class="dot" style="background:#c58a4a"></span><div><b>' + cost + '</b><small>今日花费</small></div></div>' +
       '</div>' +
       '<div class="today-grid"><div class="col-stack">' + waitHtml + runHtml + repHtml + '</div>' +
-      '<div class="col-stack">' + sumHtml + petHtml + '</div></div>';
+      '<div class="col-stack">' + sumHtml + petHtml + '</div></div>' +
+      '</div>';
   }
 
   function omTokens(n) {
@@ -1433,6 +1462,7 @@
       }).join(' ');
       root.innerHTML =
         '<div class="page-head"><h1 class="page-title"><span class="leaf"></span>设置</h1><p class="page-sub">原来的全部设置项都搬到这里，常用调整收在一屏里</p></div>' +
+        '<div class="page-scroll">' +
         '<div class="settings-grid"><div class="col-stack">' +
           '<div class="card"><div class="card-head"><div class="card-title">常规</div></div>' +
             '<div class="set-row"><span>窗口置顶</span><button class="switch" data-setting="alwaysOnTop"></button></div>' +
@@ -1455,10 +1485,6 @@
               '<input class="set-input" style="width:56px" type="number" step="0.01" data-price="sayPriceCache" value="0">' +
             '</div></div>' +
             '<div class="set-row"><span>测试一下</span><button class="btn small" data-call="testSay">测试说话</button></div>' +
-          '</div>' +
-          '<div class="card"><div class="card-head"><div class="card-title">关于</div></div>' +
-            '<div class="set-row"><span>版本</span><span class="val">v0.2.0</span></div>' +
-            '<div class="set-row"><span>许可</span><span class="val">代码 MIT · 素材非商业</span></div>' +
           '</div>' +
         '</div><div class="col-stack">' +
           '<div class="card"><div class="card-head"><div class="card-title">桌宠界面</div></div>' +
@@ -1488,7 +1514,8 @@
             '<div class="set-row"><span>数据存放</span><span class="val">仅本机</span></div>' +
             '<div class="set-row"><span>清空全部播报记录</span><button class="btn small" data-clear-journal>清空</button></div>' +
           '</div>' +
-        '</div></div>';
+        '</div></div>' +
+        '</div>';
       window.__omSettingsBuilt = true;
     }
     var st = state.settings || {};
@@ -1538,8 +1565,8 @@
     };
     $$('#settingsRoot [data-range]').forEach(function (el) {
       var key = el.dataset.range;
-      if (el === document.activeElement) return;
-      if (ranges[key] !== undefined && String(ranges[key]) !== el.value) el.value = String(ranges[key]);
+      if (el !== document.activeElement && ranges[key] !== undefined && String(ranges[key]) !== el.value) el.value = String(ranges[key]);
+      omRangePct(el);
       var lab = $('[data-range-val="' + key + '"]');
       if (lab) lab.textContent = key === 'glowRadius' ? String(ranges[key]) : (ranges[key] + '%');
     });
