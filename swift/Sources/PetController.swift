@@ -226,13 +226,17 @@ final class PetController: NSObject, ObservableObject {
         petView.onPlayClip = { [weak self] name, loop, onEnded in self?.playClip(name, loop: loop, onEnded: onEnded) }
         talker.configProvider = { [weak self] in
             guard let self else { return TalkConfig(enabled: false, baseUrl: "", model: "", apiKey: "", cadence: "normal") }
+            var previewMute = false
+            #if PREVIEW
+            previewMute = PreviewSupport.isDemo
+            #endif
             return TalkConfig(
                 enabled: self.config.sayEnabled,
                 baseUrl: self.config.sayBaseUrl,
                 model: self.config.sayModel,
                 apiKey: self.config.sayApiKey,
                 cadence: self.config.sayCadence,
-                visible: self.config.petVisible && !self.autoHidden && !self.isSystemSuspended && self.mutedUntil <= nowSec() && self.snoozedUntil <= nowSec(),
+                visible: !previewMute && self.config.petVisible && !self.autoHidden && !self.isSystemSuspended && self.mutedUntil <= nowSec() && self.snoozedUntil <= nowSec(),
                 tone: self.config.sayTone,
                 eventSummary: self.config.sayEventSummary,
                 eventWait: self.config.sayEventWait,
@@ -259,6 +263,9 @@ final class PetController: NSObject, ObservableObject {
         refreshLoginStatusAsync()
         updateSettingsSnapshot()
         publishState(force: true)
+        #if PREVIEW
+        PreviewSupport.attach(app: self)
+        #endif
         if Self.isSystemLockedOrAsleep() {
             suspendForSystemSleep()
         }
@@ -1591,6 +1598,9 @@ final class PetController: NSObject, ObservableObject {
     }
 
     func buildState(now: Double) -> RuntimeState {
+        #if PREVIEW
+        if let demo = PreviewSupport.runtimeState(now: now) { return demo }
+        #endif
         updateEffectiveSkin(now: now)
         let offline = connectErrors >= 2 && !sseConnected
         var mood: Mood = .connecting
@@ -2793,6 +2803,13 @@ final class PetController: NSObject, ObservableObject {
     }
 
     func loadJournal() {
+        #if PREVIEW
+        if let demo = PreviewSupport.journal() {
+            journal = demo
+            updateWorkbenchSnapshot(now: nowSec())
+            return
+        }
+        #endif
         if let data = try? Data(contentsOf: journalURL),
            let saved = try? JSONDecoder().decode(JournalData.self, from: data) {
             journal = saved
@@ -2993,6 +3010,9 @@ final class PetController: NSObject, ObservableObject {
             snap.todayStatusLabel = moodLabels[s.mood] ?? "空闲"
         }
         snap.connected = syncedOnce || sseConnected
+        #if PREVIEW
+        if PreviewSupport.isDemo { snap.connected = true }
+        #endif
         snap.generating = !running.isEmpty
         snap.updatedAt = now ?? nowSec()
         if snap != workbench.snapshot {
@@ -3129,6 +3149,9 @@ final class PetController: NSObject, ObservableObject {
 
     func openSettingsWindow() {
         hideMenuPanel()
+        #if PREVIEW
+        if let p = PreviewSupport.page { workbench.page = p }
+        #endif
         // 主窗口打开期间按普通 App 显示在 Dock，关闭后恢复纯菜单栏模式
         NSApp.setActivationPolicy(.regular)
         if let w = settingsWindow {
