@@ -366,6 +366,7 @@ struct JournalSession: Codable, Equatable, Identifiable {
     var nodes: [JournalNode] = []
     var steps: [JournalStep] = []
     var flagged: Bool = false
+    var parentId: String? = nil
 }
 
 struct JournalData: Codable, Equatable {

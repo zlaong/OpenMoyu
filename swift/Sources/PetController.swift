@@ -807,9 +807,45 @@ final class PetController: NSObject, ObservableObject {
         !(sessionsMeta[sid]?.parentID ?? "").isEmpty
     }
 
+    func mainSessionId(_ sid: String) -> String {
+        var cur = sid
+        var depth = 0
+        while depth < 8, let p = sessionsMeta[cur]?.parentID, !p.isEmpty {
+            cur = p
+            depth += 1
+        }
+        return cur
+    }
+
+    func reconcileJournalWithMeta() {
+        let childIds = Set(sessionsMeta.filter { !$0.value.parentID.isEmpty }.map { $0.key })
+        var changed = false
+        let beforeCount = journal.sessions.count + journal.reports.count
+        if !childIds.isEmpty {
+            journal.sessions.removeAll { childIds.contains($0.id) || !(($0.parentId ?? "").isEmpty) }
+            let journalChildIds = Set(journal.sessions.filter { childIds.contains($0.id) || !(($0.parentId ?? "").isEmpty) }.map { $0.id })
+            journal.reports.removeAll { childIds.contains($0.sessionId) || journalChildIds.contains($0.sessionId) }
+        }
+        for i in journal.sessions.indices {
+            if let meta = sessionsMeta[journal.sessions[i].id], !meta.parentID.isEmpty { continue }
+            if let meta = sessionsMeta[journal.sessions[i].id],
+               !meta.title.isEmpty, meta.title != "未命名会话",
+               journal.sessions[i].title.isEmpty || journal.sessions[i].title == "未命名会话" || journal.sessions[i].title == "未命名对话" {
+                journal.sessions[i].title = meta.title
+                changed = true
+            }
+        }
+        if journal.sessions.count + journal.reports.count != beforeCount { changed = true }
+        if changed {
+            journalRevision += 1
+            saveJournal()
+            updateWorkbenchSnapshot()
+        }
+    }
+
     func syncSessionsMeta() async {
         do {
-            let obj = try await ocGet("/api/session?limit=40", timeout: 5)
+            let obj = try await ocGet("/api/session?limit=100", timeout: 5)
             guard let root = obj as? [String: Any], let list = root["data"] as? [[String: Any]] else { return }
             var updated: [String: SessionMeta] = [:]
             for s in list {
@@ -822,6 +858,7 @@ final class PetController: NSObject, ObservableObject {
                 updated[id] = meta
             }
             sessionsMeta = updated
+            reconcileJournalWithMeta()
             markOk()
         } catch {
             // 元数据失败不单独判定离线
@@ -1576,7 +1613,8 @@ final class PetController: NSObject, ObservableObject {
             sid = awaitingInfo.first(where: { $0.value.sessionID == w.sessionID })?.key ?? awaitingInfo.keys.first
         }
         if sid == nil, let last = lastActiveSid, running.contains(last) || awaitingSessions.contains(last) { sid = last }
-        if sid == nil { sid = running.first ?? awaitingSessions.first ?? lastActiveSid }
+        if sid == nil { sid = running.first(where: { !isChildSession($0) }) ?? awaitingSessions.first(where: { !isChildSession($0) }) ?? lastActiveSid ?? running.first }
+        if let s = sid, isChildSession(s) { sid = mainSessionId(s) }
         guard let sid = sid else { return snap }
         snap.sessionId = sid
         let meta = metaFor(sid)
@@ -2888,7 +2926,8 @@ final class PetController: NSObject, ObservableObject {
             model: model,
             skinId: skinId.isEmpty ? effectiveSkinId : skinId,
             status: "running",
-            startedAt: startedAt > 0 ? startedAt : now
+            startedAt: startedAt > 0 ? startedAt : now,
+            parentId: sessionsMeta[id]?.parentID.isEmpty == false ? sessionsMeta[id]?.parentID : nil
         )
         journal.sessions.append(rec)
         return journal.sessions.count - 1
@@ -2919,9 +2958,15 @@ final class PetController: NSObject, ObservableObject {
         let now = nowSec()
         let snap = buildSpeechSnapshot()
         let st = lastState
-        let sid: String = snap?.sessionId ?? st?.progressSessions.first?.id ?? lastActiveSid ?? ""
+        var sid: String = snap?.sessionId ?? st?.progressSessions.first?.id ?? lastActiveSid ?? ""
+        if !sid.isEmpty && isChildSession(sid) {
+            let parent = mainSessionId(sid)
+            guard parent != sid && !parent.isEmpty else { return }
+            sid = parent
+        }
         let fallbackTitle = journal.sessions.first(where: { $0.id == sid })?.title ?? ""
-        let title = (snap?.title ?? "").isEmpty ? (lastActiveTitle.isEmpty ? fallbackTitle : lastActiveTitle) : (snap?.title ?? "")
+        let snapTitle = (!sid.isEmpty && sid == snap?.sessionId) ? (snap?.title ?? "") : metaFor(sid).title
+        let title = snapTitle.isEmpty ? (lastActiveTitle.isEmpty ? fallbackTitle : lastActiveTitle) : snapTitle
         let (kind, state) = reportKindAndState(mood: st?.mood)
         let rawText = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let text = stripMarkup(rawText)
@@ -2954,7 +2999,7 @@ final class PetController: NSObject, ObservableObject {
     func syncJournal(st: RuntimeState, now: Double) {
         guard !st.progressSessions.isEmpty else { return }
         var changed = false
-        for p in st.progressSessions where !p.id.isEmpty {
+        for p in st.progressSessions where !p.id.isEmpty && !isChildSession(p.id) {
             let existed = journal.sessions.contains(where: { $0.id == p.id })
             let idx = ensureJournalSession(id: p.id, title: p.title, model: p.model, skinId: p.skinId, startedAt: p.startedAt, now: now)
             if !existed { changed = true }
@@ -3084,7 +3129,11 @@ final class PetController: NSObject, ObservableObject {
                 "message": w.message, "title": w.title, "at": w.at
             ]
         }
-        let sessions: [[String: Any]] = journal.sessions.sorted { $0.startedAt > $1.startedAt }.map { s in
+        let journalChildIds = Set(journal.sessions.filter { !(($0.parentId ?? "").isEmpty) || isChildSession($0.id) }.map { $0.id })
+        let sessions: [[String: Any]] = journal.sessions
+            .filter { !journalChildIds.contains($0.id) && !isChildSession($0.id) }
+            .sorted { $0.startedAt > $1.startedAt }
+            .map { s in
             [
                 "id": s.id, "title": s.title, "model": s.model, "skinId": s.skinId,
                 "status": s.status, "startedAt": s.startedAt, "endedAt": s.endedAt,
@@ -3093,7 +3142,11 @@ final class PetController: NSObject, ObservableObject {
                 "steps": s.steps.map { ["id": $0.id, "label": $0.label, "detail": $0.detail, "failed": $0.failed] }
             ] as [String: Any]
         }
-        let reports: [[String: Any]] = journal.reports.sorted { $0.at > $1.at }.prefix(400).map { r in
+        let reports: [[String: Any]] = journal.reports
+            .filter { $0.sessionId.isEmpty || (!journalChildIds.contains($0.sessionId) && !isChildSession($0.sessionId)) }
+            .sorted { $0.at > $1.at }
+            .prefix(400)
+            .map { r in
             [
                 "id": r.id, "at": r.at, "text": r.text, "emotion": r.emotion, "kind": r.kind,
                 "state": r.state, "sessionId": r.sessionId, "sessionTitle": r.sessionTitle, "skinId": r.skinId
