@@ -570,8 +570,13 @@
   .sessions-layout { flex: 1 1 auto; min-height: 0; grid-template-rows: minmax(0, 1fr); align-items: stretch;
     padding: 0 26px 22px; overflow: hidden; }
   .s-list { overflow-y: auto; min-height: 0; padding-right: 4px; }
-  #sessionDetail { overflow-y: auto; min-height: 0; padding-right: 4px; }
+  #sessionDetail { overflow: hidden; display: flex; flex-direction: column; min-height: 0; padding-right: 0; }
+  .detail-fixed { flex: 0 0 auto; padding-right: 4px; }
+  .detail-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 4px; padding-bottom: 2px; }
   #page-reports .filter-row { flex: 0 0 auto; padding: 0 26px 12px; margin-bottom: 0; }
+  /* 播报记录：卡片有最大高度，超出后在卡片内部滚动 */
+  #page-reports .page-scroll { overflow: hidden; display: flex; flex-direction: column; }
+  #page-reports .report-card { flex: 0 1 auto; min-height: 0; max-height: 100%; overflow-y: auto; }
   /* 滑块：对齐设计稿的细轨 + 绿色进度 + 白圆钮 */
   input[type=range].wb-range { -webkit-appearance: none; appearance: none; width: 110px; height: 6px; border-radius: 999px; outline: none; cursor: pointer;
     background: linear-gradient(to right, #a8d6ae 0%, #a8d6ae var(--pct, 50%), #e9dfcf var(--pct, 50%), #e9dfcf 100%); }
@@ -863,7 +868,7 @@
     if (!document.getElementById('page-' + name)) name = 'today';
     $$('.nav-item').forEach(function (b) { b.classList.toggle('active', b.dataset.page === name); });
     $$('.page').forEach(function (p) { p.classList.toggle('active', p.id === 'page-' + name); });
-    $$('.page-scroll, #sessionList, #sessionDetail').forEach(function (el) { el.scrollTop = 0; });
+    $$('.page-scroll, .s-list, .detail-scroll, #reportList').forEach(function (el) { el.scrollTop = 0; });
     window.__omActivePage = name;
     if (window.__omState && window.__omRenderPage) window.__omRenderPage(name);
     if (window.__omDidInit) omPost('pageChanged', { page: name });
@@ -1079,7 +1084,7 @@
   function renderSessionDetail() {
     var s = sessions[currentSession];
     if (!s) {
-      $('#sessionDetail').innerHTML = '<div class="card"><div class="wait-none">还没有会话记录。等桌宠开始盯任务，这里会留下每个会话的执行思路。</div></div>';
+      $('#sessionDetail').innerHTML = '<div class="detail-fixed"><div class="card"><div class="wait-none">还没有会话记录。等桌宠开始盯任务，这里会留下每个会话的执行思路。</div></div></div>';
       return;
     }
     var cCls = s.status === 'done' ? '' : (s.status === 'error' ? ' error' : ' running');
@@ -1098,6 +1103,7 @@
     }).join('');
 
     $('#sessionDetail').innerHTML =
+      '<div class="detail-fixed">' +
       '<div class="detail-head">' +
         '<div><h2 class="detail-title">' + esc(s.title) + '</h2>' +
         '<div class="detail-meta"><span class="badge ' + (s.status === 'error' ? 'red' : (s.status === 'done' ? '' : 'blue')) + '">' + esc(s.statusLabel) + '</span>' +
@@ -1109,7 +1115,9 @@
       '<div class="conclusion' + cCls + '"><div class="conclusion-label">' + (s.status === 'done' ? '一句话结论' : (s.status === 'error' ? '一句话结论 · 出错' : '一句话进展')) + '</div>' +
         '<div class="conclusion-text">' + esc(s.conclusion) + '</div>' +
         '<div class="conclusion-sub">' + esc(s.conclusionSub) + '</div></div>' +
+      '</div>' +
 
+      '<div class="detail-scroll">' +
       '<div class="detail-section"><div class="detail-section-title">执行思路 · 关键节点 <small>' + s.nodes.length + ' 个节点，悬停可标记走偏</small></div>' +
         '<div class="timeline">' + nodes + '</div></div>' +
 
@@ -1122,7 +1130,8 @@
           '<div class="metric"><small>总耗时</small><b>' + esc(s.elapsed) + '</b></div>' +
           '<div class="metric"><small>步数</small><b>' + esc(s.stepsCount) + '</b></div>' +
           '<div class="metric"><small>估算费用</small><b>' + esc(s.cost) + '</b></div>' +
-        '</div><div class="token-line">' + esc(s.tokens) + '</div></div>';
+        '</div><div class="token-line">' + esc(s.tokens) + '</div></div>' +
+      '</div>';
   }
 
   function selectSession(id) {
@@ -1130,6 +1139,8 @@
     currentSession = id;
     renderSessionList();
     renderSessionDetail();
+    var ds = $('#sessionDetail .detail-scroll');
+    if (ds) ds.scrollTop = 0;
     if (window.__omDidInit) omPost('sessionSelected', { session: id });
   }
 
@@ -1651,7 +1662,7 @@
     });
     var activePageEl = document.querySelector('.page.active');
     var activePageName = activePageEl ? activePageEl.id.replace('page-', '') : 'today';
-    var scrollers = $$('.page-scroll, #sessionList, #sessionDetail');
+    var scrollers = $$('.page-scroll, .s-list, .detail-scroll, #reportList');
     var prevScrolls = scrollers.map(function (el) { return el.scrollTop; });
     var prevPageName = window.__omActivePage || activePageName;
     if (window.__omRenderPage) window.__omRenderPage(activePageName, state);
