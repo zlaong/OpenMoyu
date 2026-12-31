@@ -153,7 +153,13 @@ enum PreviewSupport {
             default:
                 break
             }
-            if let shot, let view = self.shotView(app: app, kind: kind) {
+            if let shot, kind == nil, let web = app.workbenchWeb {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) {
+                    web.snapshotPNG(to: shot) {
+                        NSApp.terminate(nil)
+                    }
+                }
+            } else if let shot, let view = self.shotView(app: app, kind: kind) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
                     let rect = view.bounds
                     if let rep = view.bitmapImageRepForCachingDisplay(in: rect) {

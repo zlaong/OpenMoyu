@@ -64,6 +64,9 @@ final class PetController: NSObject, ObservableObject {
     }()
     var mutedUntil: Double = 0
     var snoozedUntil: Double = 0
+    var journalRevision: Int = 0
+    var workbenchWeb: WorkbenchWebController?
+    private let journalSaveQueue = DispatchQueue(label: "openmoyu.journal-save", qos: .utility)
 
     // UI
     var statusItem: NSStatusItem?
@@ -2829,8 +2832,12 @@ final class PetController: NSObject, ObservableObject {
     }
 
     func saveJournal() {
-        let data = (try? JSONEncoder().encode(journal)) ?? Data()
-        try? data.write(to: journalURL, options: .atomic)
+        let snapshot = journal
+        let url = journalURL
+        journalSaveQueue.async {
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            try? data.write(to: url, options: .atomic)
+        }
     }
 
     func pruneJournal(now: Double) {
@@ -2912,22 +2919,23 @@ final class PetController: NSObject, ObservableObject {
             }
         }
         pruneJournal(now: now)
+        journalRevision += 1
         saveJournal()
         updateWorkbenchSnapshot()
     }
 
     func syncJournal(st: RuntimeState, now: Double) {
-        let before = journal
+        guard !st.progressSessions.isEmpty else { return }
+        var changed = false
         for p in st.progressSessions where !p.id.isEmpty {
+            let existed = journal.sessions.contains(where: { $0.id == p.id })
             let idx = ensureJournalSession(id: p.id, title: p.title, model: p.model, skinId: p.skinId, startedAt: p.startedAt, now: now)
-            if journal.sessions[idx].status != "running" && journal.sessions[idx].endedAt == 0 {
-                journal.sessions[idx].status = "running"
-            }
-            if journal.sessions[idx].status == "done" || journal.sessions[idx].status == "error" {
-                // OpenCode 同一个会话又开始了新一轮，重新记为进行中
+            if !existed { changed = true }
+            if journal.sessions[idx].status != "running" {
                 journal.sessions[idx].status = "running"
                 journal.sessions[idx].endedAt = 0
                 journal.sessions[idx].conclusion = ""
+                changed = true
             }
             for step in p.steps {
                 let sid = "\(p.id):\(step.id)"
@@ -2936,11 +2944,13 @@ final class PetController: NSObject, ObservableObject {
                     if journal.sessions[idx].steps.count > 40 {
                         journal.sessions[idx].steps.removeFirst(journal.sessions[idx].steps.count - 40)
                     }
+                    changed = true
                 }
             }
         }
-        if journal != before {
+        if changed {
             pruneJournal(now: now)
+            journalRevision += 1
             saveJournal()
             updateWorkbenchSnapshot(st: st, now: now)
         }
@@ -2966,6 +2976,7 @@ final class PetController: NSObject, ObservableObject {
             journal.sessions[idx].nodes.removeFirst(journal.sessions[idx].nodes.count - 40)
         }
         pruneJournal(now: now)
+        journalRevision += 1
         saveJournal()
         updateWorkbenchSnapshot(now: now)
     }
@@ -2978,6 +2989,7 @@ final class PetController: NSObject, ObservableObject {
         if journal.sessions[idx].conclusion.isEmpty { journal.sessions[idx].conclusion = "已手动中断。" }
         journal.sessions[idx].conclusionSub = "已手动中断（\(fmtClock(now))）"
         journal.sessions[idx].nodes.append(JournalNode(id: "stop-\(sid)-\(Int(now))", at: now, title: "手动中断", text: "主人中断了这个会话"))
+        journalRevision += 1
         saveJournal()
         updateWorkbenchSnapshot(now: now)
     }
@@ -3015,16 +3027,163 @@ final class PetController: NSObject, ObservableObject {
         #endif
         snap.generating = !running.isEmpty
         snap.updatedAt = now ?? nowSec()
-        if snap != workbench.snapshot {
-            workbench.snapshot = snap
+        snap.journalRevision = journalRevision
+        let old = workbench.snapshot
+        let changed = old.journalRevision != journalRevision
+            || old.running != snap.running
+            || old.waiting != snap.waiting
+            || old.notice != snap.notice
+            || old.activeModels != snap.activeModels
+            || old.currentSkinId != snap.currentSkinId
+            || old.todayTalkCost != snap.todayTalkCost
+            || old.todayTokens != snap.todayTokens
+            || old.todayMood != snap.todayMood
+            || old.todayStatusLabel != snap.todayStatusLabel
+            || old.connected != snap.connected
+            || old.generating != snap.generating
+            || old.todayCalls != snap.todayCalls
+        if changed { workbench.snapshot = snap }
+        workbenchWeb?.schedulePush()
+    }
+
+    var testingWorkbenchPushBypass: Bool {
+        #if PREVIEW
+        return PreviewSupport.shotPath != nil || PreviewSupport.panelKind != nil
+        #else
+        return false
+        #endif
+    }
+
+    func reviewText(sessionId: String) -> String? {
+        guard let s = journal.sessions.first(where: { $0.id == sessionId }) else { return nil }
+        var lines: [String] = ["## \(s.title)", s.conclusion.isEmpty ? "" : "结论：\(s.conclusion)"]
+        if !s.nodes.isEmpty {
+            lines.append("执行思路：")
+            for n in s.nodes { lines.append("- \(fmtClock(n.at)) \(n.title)：\(n.text)") }
         }
+        return lines.filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    func workbenchPayloadKey() -> String {
+        let st = lastState
+        let runKey = (st?.progressSessions ?? []).map { p in
+            "\(p.id):\(p.statusLabel):\(p.title):" + p.steps.map { "\($0.state):\($0.label):\($0.detail)" }.joined(separator: ",")
+        }.joined(separator: ";")
+        let waitKey = (st?.waitingItems ?? []).map { "\($0.id):\($0.sessionTitle):\($0.actionLabel):\($0.resources.first ?? "")" }.joined(separator: ";")
+        let usage = talkUsageSummary().today
+        let modeKey = "\(config.skinMode):\(config.skinId):\(effectiveSkinId):\(config.sayCadence):\(config.sayTone):\(config.sayEventSummary):\(config.sayEventWait):\(config.sayEventResult):\(config.sayEventProgress):\(config.sayEventIdle):\(config.sayEnabled)"
+        return "\(journalRevision)|\(st?.mood.rawValue ?? "")|\(runKey)|\(waitKey)|\(usage.inputTokens + usage.outputTokens)|\(syncedOnce || sseConnected)|\(modeKey)"
+    }
+
+    func workbenchPayloadJSON() -> String? {
+        guard let data = try? JSONSerialization.data(withJSONObject: workbenchPayload(), options: []),
+              let str = String(data: data, encoding: .utf8) else { return nil }
+        return str.replacingOccurrences(of: "\u{2028}", with: "\\u2028").replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+    }
+
+    func workbenchPayload() -> [String: Any] {
+        let st = lastState
+        let now = nowSec()
+        let running: [[String: Any]] = (st?.progressSessions ?? []).map { p in
+            [
+                "id": p.id, "title": p.title, "model": p.model, "skinId": p.skinId,
+                "status": p.status, "statusLabel": p.statusLabel, "startedAt": p.startedAt,
+                "steps": p.steps.map { ["label": $0.label, "state": $0.state, "failed": $0.failed] }
+            ]
+        }
+        let waiting: [[String: Any]] = (st?.waitingItems ?? []).map { w in
+            [
+                "id": w.id, "kind": w.kind, "sessionId": w.sessionId, "sessionTitle": w.sessionTitle,
+                "skinId": w.skinId, "actionLabel": w.actionLabel, "resources": w.resources,
+                "message": w.message, "title": w.title, "at": w.at
+            ]
+        }
+        let sessions: [[String: Any]] = journal.sessions.sorted { $0.startedAt > $1.startedAt }.map { s in
+            [
+                "id": s.id, "title": s.title, "model": s.model, "skinId": s.skinId,
+                "status": s.status, "startedAt": s.startedAt, "endedAt": s.endedAt,
+                "durationMs": s.durationMs, "conclusion": s.conclusion, "conclusionSub": s.conclusionSub,
+                "nodes": s.nodes.map { ["id": $0.id, "at": $0.at, "title": $0.title, "text": $0.text, "flagged": $0.flagged] },
+                "steps": s.steps.map { ["id": $0.id, "label": $0.label, "detail": $0.detail, "failed": $0.failed] }
+            ] as [String: Any]
+        }
+        let reports: [[String: Any]] = journal.reports.sorted { $0.at > $1.at }.prefix(400).map { r in
+            [
+                "id": r.id, "at": r.at, "text": r.text, "emotion": r.emotion, "kind": r.kind,
+                "state": r.state, "sessionId": r.sessionId, "sessionTitle": r.sessionTitle, "skinId": r.skinId
+            ]
+        }
+        let skins: [[String: Any]] = skinOrder.compactMap { id in
+            guard let info = skinTable[id] else { return nil }
+            return ["id": id, "label": info.label, "modelLabel": info.modelLabel]
+        }
+        let usage = talkUsageSummary().today
+        let connected = syncedOnce || sseConnected
+        let localInfo = localServiceInfo()
+        let settings: [String: Any] = [
+            "alwaysOnTop": config.alwaysOnTop,
+            "loginAtStartup": isLoginAtStartup(),
+            "petVisible": config.petVisible && !autoHidden,
+            "sayEnabled": config.sayEnabled,
+            "sayBaseUrl": config.sayBaseUrl,
+            "sayModel": config.sayModel,
+            "sayApiKey": config.sayApiKey,
+            "sayCadence": config.sayCadence,
+            "todayCost": todayTalkCost(usage),
+            "todayInputTokens": usage.inputTokens,
+            "todayOutputTokens": usage.outputTokens,
+            "scale": config.scale,
+            "bubbleOpacity": config.bubbleOpacity,
+            "glowEnabled": config.glowEnabled,
+            "lowFrameRate": config.lowFrameRate,
+            "simpleShadow": config.simpleShadow,
+            "idleSleepMinutes": config.idleSleepMinutes,
+            "connectionMode": config.connectionMode,
+            "opencodeUrl": config.opencodeUrl,
+            "opencodePassword": config.opencodePassword,
+            "localAvailable": localInfo != nil,
+            "localUrl": localInfo?.url ?? "",
+            "activeModelSummary": activeModelsFor(activeSessionList()).map { "\($0.label) · \($0.count)" }.joined(separator: " / ")
+        ]
+        return [
+            "settings": settings,
+            "page": workbench.page.rawValue,
+            "selectedSessionId": workbench.selectedSessionId ?? "",
+            "connected": connected,
+            "now": now,
+            "statusLabel": moodLabels[st?.mood ?? .idle] ?? "空闲",
+            "mood": st?.mood.rawValue ?? "idle",
+            "skinId": effectiveSkinId,
+            "activeSkin": config.skinMode == "fixed" ? config.skinId : effectiveSkinId,
+            "sayEnabled": config.sayEnabled,
+            "sayCadence": config.sayCadence,
+            "sayTone": config.sayTone,
+            "sayEventSummary": config.sayEventSummary,
+            "sayEventWait": config.sayEventWait,
+            "sayEventResult": config.sayEventResult,
+            "sayEventProgress": config.sayEventProgress,
+            "sayEventIdle": config.sayEventIdle,
+            "skins": skins,
+            "running": running,
+            "waiting": waiting,
+            "sessions": sessions,
+            "reports": reports,
+            "todayTalkCost": todayTalkCost(usage),
+            "todayTokens": usage.inputTokens + usage.outputTokens,
+            "todayCalls": usage.calls,
+            "activeCount": st?.count ?? 0
+        ]
     }
 
     func openWorkbench(page: WorkbenchPage, sessionId: String? = nil) {
         hideMenuPanel()
         workbench.page = page
         if let sid = sessionId { workbench.selectedSessionId = sid }
-        openSettingsWindow()
+        if let web = workbenchWeb, settingsWindow?.isVisible == true {
+            web.navigate(to: page.rawValue, sessionId: sessionId)
+        } else {
+            openSettingsWindow()
+        }
     }
 
     func setSayTone(_ tone: String) {
@@ -3047,10 +3206,18 @@ final class PetController: NSObject, ObservableObject {
         updateSettingsSnapshot()
     }
 
+    func clearJournalForWorkbench() {
+        journal = JournalData()
+        journalRevision += 1
+        saveJournal()
+        updateWorkbenchSnapshot()
+    }
+
     func toggleJournalNodeFlag(sessionId: String, nodeId: String) {
         guard let si = journal.sessions.firstIndex(where: { $0.id == sessionId }),
               let ni = journal.sessions[si].nodes.firstIndex(where: { $0.id == nodeId }) else { return }
         journal.sessions[si].nodes[ni].flagged.toggle()
+        journalRevision += 1
         saveJournal()
         updateWorkbenchSnapshot()
     }
@@ -3170,13 +3337,16 @@ final class PetController: NSObject, ObservableObject {
         w.appearance = NSAppearance(named: .aqua)
         w.backgroundColor = NSColor(calibratedRed: 0.96, green: 0.97, blue: 0.92, alpha: 1)
         w.titlebarAppearsTransparent = true
-        let hosting = NSHostingController(rootView: SettingsView(app: self))
-        w.contentViewController = hosting
+        let web = WorkbenchWebController(app: self)
+        let vc = WorkbenchWebViewController(webView: web.webView)
+        w.contentViewController = vc
         w.setContentSize(NSSize(width: winW, height: winH))
         w.center()
         settingsWindow = w
+        workbenchWeb = web
         NotificationCenter.default.addObserver(self, selector: #selector(settingsWindowWillClose(_:)), name: NSWindow.willCloseNotification, object: w)
         w.makeKeyAndOrderFront(nil)
+        web.attachWindow(w)
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -3184,6 +3354,8 @@ final class PetController: NSObject, ObservableObject {
         guard let w = note.object as? NSWindow, w === settingsWindow else { return }
         NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: w)
         // 真正销毁窗口与设置页（连同动作预览播放器），桌宠和菜单栏继续留在后台
+        workbenchWeb?.tearDown()
+        workbenchWeb = nil
         DispatchQueue.main.async { [weak self, weak w] in
             guard let w = w else { return }
             w.contentViewController = nil

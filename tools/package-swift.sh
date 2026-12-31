@@ -30,7 +30,7 @@ compile_arch() {
     -swift-version 5 -O \
     -target "${arch}-apple-macos${MIN_MACOS}" \
     -sdk "$SDK" \
-    -framework AppKit -framework SwiftUI -framework AVFoundation -framework QuartzCore -framework CoreMedia -framework Metal -framework CoreVideo \
+    -framework AppKit -framework SwiftUI -framework AVFoundation -framework QuartzCore -framework CoreMedia -framework Metal -framework CoreVideo -framework WebKit \
     "${SOURCES[@]}" \
     -o "$out"
 }
@@ -52,6 +52,11 @@ cp -R "$ROOT/assets/swift/media" "$OUT/Contents/Resources/assets/swift/media"
 if [ -d "$ROOT/assets/avatars" ]; then
   mkdir -p "$OUT/Contents/Resources/assets/avatars"
   cp "$ROOT/assets/avatars/"*.png "$OUT/Contents/Resources/assets/avatars/"
+  cp "$ROOT/assets/avatars/"*.webp "$OUT/Contents/Resources/assets/avatars/" 2>/dev/null || true
+fi
+if [ -d "$ROOT/swift/Web" ]; then
+  mkdir -p "$OUT/Contents/Resources/web"
+  cp -R "$ROOT/swift/Web/"* "$OUT/Contents/Resources/web/"
 fi
 if [ -f "$ROOT/assets/design/pet.png" ]; then
   mkdir -p "$OUT/Contents/Resources/assets/design"

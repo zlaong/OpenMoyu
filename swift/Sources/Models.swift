@@ -375,6 +375,7 @@ struct JournalData: Codable, Equatable {
 
 struct WorkbenchSnapshot: Equatable {
     var journal = JournalData()
+    var journalRevision: Int = 0
     var running: [ActiveSessionProgress] = []
     var waiting: [PendingWaitItem] = []
     var notice: CompletionNoticeItem? = nil

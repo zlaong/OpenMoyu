@@ -16,10 +16,12 @@ shift || true
 DEMO="active"
 OUT=""
 WATCH=0
+NOBUILD=0
 for arg in "$@"; do
   case "$arg" in
     --empty) DEMO="empty" ;;
     --watch) WATCH=1 ;;
+    --no-build) NOBUILD=1 ;;
     --out) shift; OUT="${1:-}" ;;
     *) ;;
   esac
@@ -27,9 +29,15 @@ done
 
 PREVIEW_APP="$ROOT/dist/OpenMoyuPreview.app"
 mkdir -p "$PREVIEW_APP/Contents/MacOS" "$PREVIEW_APP/Contents/Resources" "$ROOT/dist/preview"
-if [ ! -L "$PREVIEW_APP/Contents/Resources/assets" ]; then
-  ln -sfn "$ROOT/assets" "$PREVIEW_APP/Contents/Resources/assets"
-fi
+# WKWebView 只允许读取 App 内部资源，预览包需要真实文件而不是指向仓库的符号链接
+rm -rf "$PREVIEW_APP/Contents/Resources/assets"
+mkdir -p "$PREVIEW_APP/Contents/Resources/assets/avatars" "$PREVIEW_APP/Contents/Resources/assets/design"
+cp "$ROOT/assets/avatars/"*.webp "$PREVIEW_APP/Contents/Resources/assets/avatars/" 2>/dev/null || true
+cp "$ROOT/assets/avatars/"*.png "$PREVIEW_APP/Contents/Resources/assets/avatars/" 2>/dev/null || true
+cp "$ROOT/assets/design/pet.png" "$PREVIEW_APP/Contents/Resources/assets/design/pet.png" 2>/dev/null || true
+rm -rf "$PREVIEW_APP/Contents/Resources/web"
+mkdir -p "$PREVIEW_APP/Contents/Resources/web"
+cp -R "$ROOT/swift/Web/"* "$PREVIEW_APP/Contents/Resources/web/"
 cat > "$PREVIEW_APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -54,7 +62,7 @@ build_preview() {
   for f in "$ROOT"/swift/Sources/*.swift; do sources+=("$f"); done
   xcrun swiftc -swift-version 5 -Onone -D PREVIEW \
     -target "arm64-apple-macos14.0" -sdk "$sdk" \
-    -framework AppKit -framework SwiftUI -framework AVFoundation -framework QuartzCore -framework CoreMedia -framework Metal -framework CoreVideo \
+    -framework AppKit -framework SwiftUI -framework AVFoundation -framework QuartzCore -framework CoreMedia -framework Metal -framework CoreVideo -framework WebKit \
     "${sources[@]}" -o "$PREVIEW_APP/Contents/MacOS/OpenMoyu"
   echo "compiled in $(( $(date +%s) - start ))s"
 }
@@ -90,7 +98,7 @@ render_once() {
   fi
 }
 
-build_preview
+if [ "$NOBUILD" = "0" ]; then build_preview; fi
 render_once
 if [ "$WATCH" = "1" ]; then
   echo "watching swift/Sources, Ctrl+C to stop…"
