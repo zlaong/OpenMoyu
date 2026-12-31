@@ -28,6 +28,7 @@ final class WorkbenchWebController: NSObject, WKNavigationDelegate, WKUIDelegate
     private var ready = false
     private var pendingPush: DispatchWorkItem?
     private var lastKey = ""
+    private var lastPushAt: Double = 0
     private var occlusionObserver: NSObjectProtocol?
 
     init(app: PetController) {
@@ -106,7 +107,8 @@ final class WorkbenchWebController: NSObject, WKNavigationDelegate, WKUIDelegate
             Task { @MainActor in self?.pushState(force: false) }
         }
         pendingPush = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: item)
+        let delay = max(0.35, 0.9 - (nowSec() - lastPushAt))
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
     private func pushIfVisible(force: Bool) {
@@ -119,6 +121,7 @@ final class WorkbenchWebController: NSObject, WKNavigationDelegate, WKUIDelegate
         let key = app.workbenchPayloadKey()
         if !force && key == lastKey { return }
         lastKey = key
+        lastPushAt = nowSec()
         guard let json = app.workbenchPayloadJSON() else { return }
         webView.evaluateJavaScript("window.__omApply && window.__omApply(\(json));") { _, _ in }
     }
