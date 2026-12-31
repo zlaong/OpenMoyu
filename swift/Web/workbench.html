@@ -564,6 +564,14 @@
   .page-head { flex: 0 0 auto; padding: 20px 26px 12px; padding-right: 26px; }
   .page-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 26px 22px; }
   #todayRoot, #settingsRoot { display: flex; flex-direction: column; min-height: 0; height: 100%; flex: 1 1 auto; }
+
+  /* 分栏页独立滚动 */
+  #page-sessions { overflow: hidden; }
+  .sessions-layout { flex: 1 1 auto; min-height: 0; grid-template-rows: minmax(0, 1fr); align-items: stretch;
+    padding: 0 26px 22px; overflow: hidden; }
+  .s-list { overflow-y: auto; min-height: 0; padding-right: 4px; }
+  #sessionDetail { overflow-y: auto; min-height: 0; padding-right: 4px; }
+  #page-reports .filter-row { flex: 0 0 auto; padding: 0 26px 12px; margin-bottom: 0; }
   /* 滑块：对齐设计稿的细轨 + 绿色进度 + 白圆钮 */
   input[type=range].wb-range { -webkit-appearance: none; appearance: none; width: 110px; height: 6px; border-radius: 999px; outline: none; cursor: pointer;
     background: linear-gradient(to right, #a8d6ae 0%, #a8d6ae var(--pct, 50%), #e9dfcf var(--pct, 50%), #e9dfcf 100%); }
@@ -643,11 +651,9 @@
         <h1 class="page-title"><span class="leaf"></span>会话</h1>
         <p class="page-sub">从一句话结论往下翻，就能看到 AI 每一步在怎么想——发现走偏立刻回去纠正</p>
       </div>
-      <div class="page-scroll">
-        <div class="sessions-layout">
-          <div class="s-list" id="sessionList"></div>
-          <div id="sessionDetail"></div>
-        </div>
+      <div class="sessions-layout">
+        <div class="s-list" id="sessionList"></div>
+        <div id="sessionDetail"></div>
       </div>
     </section>
 
@@ -657,14 +663,14 @@
         <h1 class="page-title"><span class="leaf"></span>播报记录</h1>
         <p class="page-sub">她替你说过的每一句总结都在这里，点任意一条回到当时的会话思路</p>
       </div>
+      <div class="filter-row" id="reportFilters">
+        <button class="chip active" data-filter="all">全部</button>
+        <button class="chip" data-filter="summary">总结</button>
+        <button class="chip" data-filter="wait">等你</button>
+        <button class="chip" data-filter="done">完成</button>
+        <button class="chip" data-filter="error">出错</button>
+      </div>
       <div class="page-scroll">
-        <div class="filter-row" id="reportFilters">
-          <button class="chip active" data-filter="all">全部</button>
-          <button class="chip" data-filter="summary">总结</button>
-          <button class="chip" data-filter="wait">等你</button>
-          <button class="chip" data-filter="done">完成</button>
-          <button class="chip" data-filter="error">出错</button>
-        </div>
         <div class="card report-card" id="reportList"></div>
       </div>
     </section>
@@ -857,8 +863,7 @@
     if (!document.getElementById('page-' + name)) name = 'today';
     $$('.nav-item').forEach(function (b) { b.classList.toggle('active', b.dataset.page === name); });
     $$('.page').forEach(function (p) { p.classList.toggle('active', p.id === 'page-' + name); });
-    var main = $('#main');
-    if (main) main.scrollTop = 0;
+    $$('.page-scroll, #sessionList, #sessionDetail').forEach(function (el) { el.scrollTop = 0; });
     window.__omActivePage = name;
     if (window.__omState && window.__omRenderPage) window.__omRenderPage(name);
     if (window.__omDidInit) omPost('pageChanged', { page: name });
@@ -1646,12 +1651,14 @@
     });
     var activePageEl = document.querySelector('.page.active');
     var activePageName = activePageEl ? activePageEl.id.replace('page-', '') : 'today';
-    var scroller = $('#main');
-    var prevScroll = scroller ? scroller.scrollTop : 0;
+    var scrollers = $$('.page-scroll, #sessionList, #sessionDetail');
+    var prevScrolls = scrollers.map(function (el) { return el.scrollTop; });
     var prevPageName = window.__omActivePage || activePageName;
     if (window.__omRenderPage) window.__omRenderPage(activePageName, state);
     window.__omActivePage = activePageName;
-    if (scroller && prevPageName === activePageName) scroller.scrollTop = prevScroll;
+    if (prevPageName === activePageName) {
+      scrollers.forEach(function (el, idx) { if (prevScrolls[idx] !== undefined) el.scrollTop = prevScrolls[idx]; });
+    }
     var sd = $('.side-dot');
     if (sd) sd.innerHTML = '<i></i>当前活跃 · ' + esc(omSkinNames[state.activeSkin] || omSkinNames[state.skinId] || '大肥鱼');
     var brandImg = $('.brand-ava img');
