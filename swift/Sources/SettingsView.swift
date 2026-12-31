@@ -237,6 +237,7 @@ struct SettingsView: View {
             detailPane
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .ignoresSafeArea(.container, edges: .top)
         .preferredColorScheme(.light)
         .onAppear {
             urlText = app.settingsSnapshot.customUrl
@@ -273,6 +274,7 @@ struct SettingsView: View {
                 .clipShape(Circle())
                 .overlay(Circle().strokeBorder(Color.white, lineWidth: 2.5))
                 .overlay(Circle().strokeBorder(leaf, lineWidth: 1.5).padding(-2))
+                .shadow(color: Color(hex: "#5e462c").opacity(0.24), radius: 4, x: 0, y: 3)
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text("OpenMoyu").font(.system(size: 17, weight: .heavy)).foregroundColor(brown)
@@ -281,7 +283,7 @@ struct SettingsView: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 14)
-            .padding(.top, 18)
+            .padding(.top, 42)
             .padding(.bottom, 16)
 
             VStack(spacing: 4) {
@@ -316,7 +318,7 @@ struct SettingsView: View {
             LinearGradient(colors: [Color(hex: "#f1f8ec"), Color(hex: "#ebf3e6")], startPoint: .top, endPoint: .bottom)
         )
         .overlay(alignment: .trailing) {
-            Rectangle().fill(brown2.opacity(0.16)).frame(width: 1.5).padding(.vertical, 14)
+            Rectangle().fill(Color(hex: "#b89b7a").opacity(0.35)).frame(width: 1)
         }
     }
 
@@ -342,18 +344,19 @@ struct SettingsView: View {
                         .rotationEffect(.degrees(-18))
                 }
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 9)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 11)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(selected ? Color(hex: "#f5fcf6") : (hovered ? Color.white.opacity(0.45) : Color.clear))
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(selected ? Color(hex: "#fffdf7") : (hovered ? Color.white.opacity(0.5) : Color.clear))
+                    .shadow(color: Color(hex: "#5e462c").opacity(selected ? 0.14 : 0), radius: 4, x: 0, y: 2)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(selected ? Color(hex: "#a7d9ac") : Color.clear, lineWidth: 1.5)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(selected ? Color(hex: "#9ecfa6") : Color.clear, lineWidth: 1.5)
             )
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
         .onHover { inside in

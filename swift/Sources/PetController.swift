@@ -3139,8 +3139,9 @@ final class PetController: NSObject, ObservableObject {
         let vis = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let winW = min(1260, max(1100, vis.width - 100))
         let winH = min(880, max(760, vis.height - 100))
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: winW, height: winH), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        w.title = "OpenMoyu · 小监工工作台"
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: winW, height: winH), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        w.title = "OpenMoyu"
+        w.titleVisibility = .hidden
         w.isReleasedWhenClosed = false
         w.minSize = NSSize(width: 1080, height: 720)
         w.appearance = NSAppearance(named: .aqua)
