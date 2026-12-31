@@ -68,6 +68,7 @@ struct PetConfig: Codable {
     var sayEventSummary: Bool = true
     var sayEventWait: Bool = true
     var sayEventResult: Bool = true
+    var sayEventProgress: Bool = true
     var sayEventIdle: Bool = false
     var sayPriceInput: Double = defaultSayPriceInput
     var sayPriceOutput: Double = defaultSayPriceOutput
@@ -76,7 +77,7 @@ struct PetConfig: Codable {
     enum CodingKeys: String, CodingKey {
         case connectionMode, opencodeUrl, opencodePassword, tokenHubUrl, petVisible, alwaysOnTop, pos, skinMode, skinId, scale, bubbleOpacity, glowIntensity, glowRadius, glowEnabled, lowFrameRate, simpleShadow, idleSleepMinutes
         case sayEnabled, sayBaseUrl, sayModel, sayApiKey, sayCadence, sayTone
-        case sayEventSummary, sayEventWait, sayEventResult, sayEventIdle
+        case sayEventSummary, sayEventWait, sayEventResult, sayEventProgress, sayEventIdle
         case sayPriceInput, sayPriceOutput, sayPriceCache
     }
 
@@ -122,6 +123,7 @@ struct PetConfig: Codable {
         sayEventSummary = try c.decodeIfPresent(Bool.self, forKey: .sayEventSummary) ?? true
         sayEventWait = try c.decodeIfPresent(Bool.self, forKey: .sayEventWait) ?? true
         sayEventResult = try c.decodeIfPresent(Bool.self, forKey: .sayEventResult) ?? true
+        sayEventProgress = try c.decodeIfPresent(Bool.self, forKey: .sayEventProgress) ?? true
         sayEventIdle = try c.decodeIfPresent(Bool.self, forKey: .sayEventIdle) ?? false
         sayPriceInput = max(0, try c.decodeIfPresent(Double.self, forKey: .sayPriceInput) ?? defaultSayPriceInput)
         sayPriceOutput = max(0, try c.decodeIfPresent(Double.self, forKey: .sayPriceOutput) ?? defaultSayPriceOutput)
@@ -413,12 +415,12 @@ enum WorkbenchPage: String, CaseIterable, Identifiable {
     }
     var icon: String {
         switch self {
-        case .today: return "house.fill"
-        case .sessions: return "list.bullet.rectangle"
-        case .reports: return "bubble.left.and.bubble.right.fill"
+        case .today: return "house"
+        case .sessions: return "list.bullet"
+        case .reports: return "bubble.left"
         case .style: return "sparkles"
-        case .settings: return "gearshape.fill"
-        case .about: return "info.circle.fill"
+        case .settings: return "gearshape"
+        case .about: return "info.circle"
         }
     }
 }
@@ -456,6 +458,7 @@ struct SettingsSnapshot: Equatable {
     var sayEventSummary: Bool = true
     var sayEventWait: Bool = true
     var sayEventResult: Bool = true
+    var sayEventProgress: Bool = true
     var sayEventIdle: Bool = false
     var sayPriceInput: Double = defaultSayPriceInput
     var sayPriceOutput: Double = defaultSayPriceOutput

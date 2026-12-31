@@ -56,6 +56,7 @@ struct TalkConfig {
     var eventSummary: Bool = true
     var eventWait: Bool = true
     var eventResult: Bool = true
+    var eventProgress: Bool = true
     var eventIdle: Bool = false
 
     var active: Bool {
@@ -179,12 +180,15 @@ final class PetTalker {
             if cfg.eventSummary { scheduleStart(runKey: runKey) }
         }
 
-        // 卡住 / 拖太久 / 进度汇报：都属于阶段总结
+        // 卡住属于阶段总结
         if busy.contains(mood), cfg.eventSummary {
             let stuck = snap.failures >= 2 || (snap.repeatCount >= 3 && !snap.repeatTarget.isEmpty)
             if stuck, now - lastStuckAt >= 120 {
                 if fire(.stuck, emotion: .complain) { lastStuckAt = now }
             }
+        }
+        // 拖太久 / 定期进度汇报：属于定期进度汇报
+        if busy.contains(mood), cfg.eventProgress {
             // 拖太久：一轮连续干活超过 5 分钟，只说一次
             if snap.elapsed >= 300, spokenOvertimeRun != runKey {
                 if fire(.overtime, emotion: .worry) { spokenOvertimeRun = runKey }

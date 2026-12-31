@@ -275,8 +275,8 @@ struct SettingsView: View {
                 .overlay(Circle().strokeBorder(leaf, lineWidth: 1.5).padding(-2))
 
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("OpenMoyu").font(.system(size: 16, weight: .heavy)).foregroundColor(brown)
-                    Text("小监工工作台 · \(effectiveLabel)").font(.system(size: 10.5, weight: .semibold)).foregroundColor(brown2).lineLimit(1)
+                    Text("OpenMoyu").font(.system(size: 17, weight: .heavy)).foregroundColor(brown)
+                    Text("小监工工作台").font(.system(size: 11.5, weight: .semibold)).foregroundColor(brown2).lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }
@@ -284,8 +284,11 @@ struct SettingsView: View {
             .padding(.top, 18)
             .padding(.bottom, 16)
 
-            VStack(spacing: 5) {
+            VStack(spacing: 4) {
                 ForEach(Tab.allCases) { item in
+                    if item == .style {
+                        Rectangle().fill(brown2.opacity(0.16)).frame(height: 1).padding(.horizontal, 6).padding(.vertical, 6)
+                    }
                     sidebarButton(item)
                 }
             }
@@ -293,27 +296,24 @@ struct SettingsView: View {
 
             Spacer(minLength: 0)
 
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 5) {
                     Circle().fill(snap.activeModels.isEmpty ? brown3 : green).frame(width: 6, height: 6)
-                    Text("当前活跃").font(.system(size: 10.5, weight: .bold)).foregroundColor(brown2)
-                    Spacer(minLength: 0)
+                    Text("当前活跃 · \(activeSummary)")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundColor(brown2)
+                        .lineLimit(1)
                 }
-                Text(activeSummary)
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundColor(brown)
-                    .lineLimit(1)
                 Text("v0.2.0 · 仅限个人非商业使用")
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(brown3)
-                    .padding(.top, 4)
             }
             .padding(.horizontal, 14)
-            .padding(.bottom, 16)
+            .padding(.bottom, 14)
         }
-        .frame(width: 198)
+        .frame(width: 212)
         .background(
-            LinearGradient(colors: [Color(hex: "#e6f5ec"), Color(hex: "#f3f4e0")], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [Color(hex: "#f1f8ec"), Color(hex: "#ebf3e6")], startPoint: .top, endPoint: .bottom)
         )
         .overlay(alignment: .trailing) {
             Rectangle().fill(brown2.opacity(0.16)).frame(width: 1.5).padding(.vertical, 14)
@@ -328,21 +328,22 @@ struct SettingsView: View {
         } label: {
             HStack(spacing: 9) {
                 Image(systemName: item.icon)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(selected ? greenDark : brown2)
-                    .frame(width: 18)
+                    .frame(width: 20)
                 Text(item.title)
-                    .font(.system(size: 13, weight: selected ? .heavy : .semibold))
+                    .font(.system(size: 13.5, weight: selected ? .bold : .semibold))
                     .foregroundColor(selected ? brown : brown2)
                 Spacer(minLength: 0)
                 if selected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 10, weight: .bold))
+                    Image(systemName: "leaf.fill")
+                        .font(.system(size: 12.5, weight: .bold))
                         .foregroundColor(leaf)
+                        .rotationEffect(.degrees(-18))
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -365,16 +366,17 @@ struct SettingsView: View {
     private var detailPane: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: tab.icon)
-                    .font(.system(size: 13, weight: .bold))
+                Image(systemName: "leaf.fill")
+                    .font(.system(size: 16, weight: .bold))
                     .foregroundColor(leaf)
+                    .rotationEffect(.degrees(-18))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(tab.title).font(.system(size: 20, weight: .heavy)).foregroundColor(brown)
-                    Text(tab.subtitle).font(.system(size: 11.5, weight: .semibold)).foregroundColor(brown2)
+                    Text(tab.title).font(.system(size: 22, weight: .bold)).foregroundColor(brown)
+                    Text(pageSubtitle).font(.system(size: 12.5, weight: .semibold)).foregroundColor(brown2)
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 24)
+            .padding(.horizontal, 26)
             .padding(.top, 16)
             .padding(.bottom, 12)
 
@@ -382,15 +384,27 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     detailContent
                 }
-                .padding(.horizontal, 24)
-                .padding(.bottom, 20)
+                .padding(.horizontal, 26)
+                .padding(.bottom, 22)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(
-            LinearGradient(colors: [Color(hex: "#fdf7ea"), Color(hex: "#fffdf7")], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [Color(hex: "#fffdf6"), Color(hex: "#fdf8ec")], startPoint: .top, endPoint: .bottom)
         )
+    }
+
+    private var pageSubtitle: String {
+        if tab == .today {
+            let s = workbenchStore.snapshot
+            let waitCount = s.waiting.count
+            if !s.connected { return "还没连上 OpenCode，先去「设置」里看一眼服务状态" }
+            if s.running.isEmpty && waitCount == 0 { return "现在没有正在盯的会话，她正在桌面待命" }
+            if waitCount > 0 { return "她正替你盯着 \(s.running.count) 个会话，有 \(waitCount) 件事等你拍板" }
+            return "她正替你盯着 \(s.running.count) 个会话，暂时不用你出手"
+        }
+        return tab.subtitle
     }
 
     @ViewBuilder
@@ -412,54 +426,106 @@ struct SettingsView: View {
     }
 
     private var stylePane: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SpeechStyleCard(app: app, snap: snap)
-            characterPane
+        HStack(alignment: .top, spacing: 14) {
+            VStack(alignment: .leading, spacing: 14) {
+                RolePickerCard(app: app, snap: snap)
+                SpeechStyleControlsCard(app: app, snap: snap)
+                SpeechEventsCard(app: app, snap: snap)
+                actionPreviewCard
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            SpeechPreviewCard(app: app, snap: snap)
+                .frame(width: 330)
+        }
+    }
+
+    private var actionPreviewCard: some View {
+        let skin = snap.effectiveSkinId
+        let previewLabel = snap.skins.first(where: { $0.id == skin })?.label ?? skin
+        let actions = previewActions(for: skin)
+        let currentAction = actions.first(where: { $0.key == selectedActionKey }) ?? actions.first
+        return card(title: "动作预览", note: "点动作切换 · 点画面重播") {
+            HStack(alignment: .top, spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(LinearGradient(colors: [Color(hex: "#e8f7ff"), Color(hex: "#e9f7ee")], startPoint: .top, endPoint: .bottom))
+                    Ellipse()
+                        .fill(Color(hex: "#bfe4b7").opacity(0.85))
+                        .frame(width: 320, height: 78)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                    if let action = currentAction, let clip = clipInfo(skinId: skin, clipName: action.clipName) {
+                        ActionPreviewPlayer(
+                            url: clip.url, alphaURL: clip.alphaURL, loop: true, crop: clip.crop, token: previewToken,
+                            lowFrameRate: snap.lowFrameRate, simpleShadow: snap.simpleShadow, combined: clip.combined
+                        )
+                            .frame(width: 320, height: 180)
+                    } else {
+                        Text("这个角色还没有可预览的动作")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(brown2)
+                    }
+                }
+                .frame(width: 320, height: 180)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white, lineWidth: 2))
+                .overlay(alignment: .bottomTrailing) {
+                    Text("点击重播")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundColor(brown2)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.white.opacity(0.82)))
+                        .padding(8)
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .onTapGesture { previewToken += 1 }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("\(previewLabel) 的动作")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundColor(brown)
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 3), spacing: 5) {
+                        ForEach(actions) { action in
+                            let selected = currentAction?.id == action.id
+                            Button {
+                                selectedActionKey = action.key
+                                previewToken += 1
+                            } label: {
+                                Text(action.title)
+                                    .font(.system(size: 10.5, weight: selected ? .bold : .semibold))
+                                    .foregroundColor(selected ? Color(hex: "#3d8a63") : brown2)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                                    .padding(.horizontal, 4)
+                                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(selected ? Color(hex: "#eaf7ee") : Color(hex: "#fffefb")))
+                                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(selected ? Color(hex: "#7ac97f") : line, lineWidth: selected ? 2 : 1.5))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
 
     private var settingsPane: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 6) {
-                ForEach(SettingsSection.allCases) { sec in
-                    let on = settingsSection == sec
-                    Button {
-                        settingsSection = sec
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: sec.icon).font(.system(size: 10.5, weight: .bold))
-                            Text(sec.title).font(.system(size: 11.5, weight: on ? .bold : .semibold))
-                        }
-                        .foregroundColor(on ? greenDark : brown2)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(on ? Color(hex: "#f3faf0") : Color(hex: "#fffdf7"))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .strokeBorder(on ? Color(hex: "#9ecfa6") : line, lineWidth: on ? 1.5 : 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-                Spacer(minLength: 0)
-            }
-            switch settingsSection {
-            case .general:
+        HStack(alignment: .top, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
                 generalPane
-            case .pet:
-                petPane
-            case .model:
                 modelPane
-            case .connection:
+            }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            VStack(alignment: .leading, spacing: 12) {
+                petPane
                 connectionPane
             }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
     }
-
-    // MARK: 常规
 
     @ViewBuilder
     private var generalPane: some View {

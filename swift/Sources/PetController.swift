@@ -73,6 +73,7 @@ final class PetController: NSObject, ObservableObject {
     var petWindow: PetPanel?
     let petView = PetView(frame: NSRect(x: 0, y: 0, width: 416, height: 372))
     var settingsWindow: NSWindow?
+    var petMenuPanel: PetContextMenuPanel?
     var mousePollTimer: Timer?
     private var mousePollNear = false
     var localMouseMonitor: Any?
@@ -236,6 +237,7 @@ final class PetController: NSObject, ObservableObject {
                 eventSummary: self.config.sayEventSummary,
                 eventWait: self.config.sayEventWait,
                 eventResult: self.config.sayEventResult,
+                eventProgress: self.config.sayEventProgress,
                 eventIdle: self.config.sayEventIdle
             )
         }
@@ -2329,6 +2331,7 @@ final class PetController: NSObject, ObservableObject {
         snap.sayEventSummary = config.sayEventSummary
         snap.sayEventWait = config.sayEventWait
         snap.sayEventResult = config.sayEventResult
+        snap.sayEventProgress = config.sayEventProgress
         snap.sayEventIdle = config.sayEventIdle
         snap.sayPriceInput = config.sayPriceInput
         snap.sayPriceOutput = config.sayPriceOutput
@@ -2591,6 +2594,15 @@ final class PetController: NSObject, ObservableObject {
         frame.origin.y = cur.maxY - target
         panel.setFrame(frame, display: true)
         positionMenuPanel(panel)
+    }
+
+    func petImage(for skinId: String) -> NSImage? {
+        if skinId == "deepseek" || skinId.isEmpty,
+           let url = Bundle.main.resourceURL?.appendingPathComponent("assets/design/pet.png"),
+           let img = NSImage(contentsOf: url) {
+            return img
+        }
+        return avatarImage(for: skinId)
     }
 
     func avatarImage(for skinId: String) -> NSImage? {
@@ -3007,6 +3019,7 @@ final class PetController: NSObject, ObservableObject {
         case "summary": config.sayEventSummary = enabled
         case "wait": config.sayEventWait = enabled
         case "result": config.sayEventResult = enabled
+        case "progress": config.sayEventProgress = enabled
         case "idle": config.sayEventIdle = enabled
         default: return
         }
@@ -3022,68 +3035,96 @@ final class PetController: NSObject, ObservableObject {
         updateWorkbenchSnapshot()
     }
 
+    func hidePetContextMenu() {
+        guard let p = petMenuPanel else { return }
+        p.orderOut(nil)
+        p.contentView = nil
+        petMenuPanel = nil
+    }
+
     func showPetContextMenu(_ event: NSEvent) {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
+        hideMenuPanel()
+        hidePetContextMenu()
+        let anchor = NSEvent.mouseLocation
+        showPetMenu(kind: "main", near: anchor)
+    }
 
-        let mute = NSMenuItem(title: "静音 30 分钟", action: #selector(ctxMute30), keyEquivalent: "")
-        mute.target = self
-        menu.addItem(mute)
-
-        let snooze = NSMenuItem(title: "贪睡 1 小时", action: #selector(ctxSnoozeHour), keyEquivalent: "")
-        snooze.target = self
-        menu.addItem(snooze)
-
-        menu.addItem(.separator())
-
-        let skinMenu = NSMenu()
-        for id in skinOrder {
-            let label = skinTable[id]?.label ?? id
-            let item = NSMenuItem(title: effectiveSkinId == id ? "\(label) ✓" : label, action: #selector(ctxPickSkin(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = id
-            skinMenu.addItem(item)
+    func showPetMenu(kind: String, near anchor: NSPoint) {
+        hidePetContextMenu()
+        let size = kind == "roles" ? NSSize(width: 206, height: 204) : NSSize(width: 206, height: 152)
+        let panel = PetContextMenuPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.isReleasedWhenClosed = false
+        panel.level = .popUpMenu
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        panel.hidesOnDeactivate = true
+        panel.onResign = { [weak self] in
+            DispatchQueue.main.async { self?.hidePetContextMenu() }
         }
-        let skinItem = NSMenuItem(title: "切换角色", action: nil, keyEquivalent: "")
-        skinItem.submenu = skinMenu
-        menu.addItem(skinItem)
-
-        menu.addItem(.separator())
-
-        let workbench = NSMenuItem(title: "打开小监工工作台", action: #selector(ctxOpenWorkbench), keyEquivalent: "")
-        workbench.target = self
-        menu.addItem(workbench)
-
-        let hide = NSMenuItem(title: "隐藏桌宠", action: #selector(ctxHidePet), keyEquivalent: "")
-        hide.target = self
-        menu.addItem(hide)
-
-        NSMenu.popUpContextMenu(menu, with: event, for: petView)
-    }
-
-    @objc private func ctxMute30() {
-        mutedUntil = nowSec() + 30 * 60
-        speechLine = nil
-        publishState(force: true)
-    }
-
-    @objc private func ctxSnoozeHour() {
-        snoozedUntil = nowSec() + 60 * 60
-        speechLine = nil
-        publishState(force: true)
-    }
-
-    @objc private func ctxPickSkin(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String else { return }
-        selectSkin(id)
-    }
-
-    @objc private func ctxOpenWorkbench() {
-        openWorkbench(page: .today)
-    }
-
-    @objc private func ctxHidePet() {
-        setPetVisible(false)
+        let root: AnyView
+        let handler: (String) -> Void = { [weak self] action in
+            guard let self else { return }
+            switch action {
+            case "mute":
+                self.mutedUntil = nowSec() + 30 * 60
+                self.speechLine = nil
+                self.publishState(force: true)
+                self.hidePetContextMenu()
+            case "snooze":
+                self.snoozedUntil = nowSec() + 60 * 60
+                self.speechLine = nil
+                self.publishState(force: true)
+                self.hidePetContextMenu()
+            case "roles":
+                let origin = panel.frame.origin
+                self.showPetMenu(kind: "roles", near: origin)
+            case "back":
+                let origin = panel.frame.origin
+                self.showPetMenu(kind: "main", near: origin)
+            case "hide":
+                self.setPetVisible(false)
+                self.hidePetContextMenu()
+            default:
+                if action.hasPrefix("skin:") {
+                    let id = String(action.dropFirst(5))
+                    self.selectSkin(id)
+                    self.hidePetContextMenu()
+                }
+            }
+        }
+        if kind == "roles" {
+            root = AnyView(PetRoleMenuView(app: self, onPick: handler))
+        } else {
+            root = AnyView(PetContextMenuView(app: self, onPick: handler))
+        }
+        let hosting = NSHostingView(rootView: root)
+        hosting.frame = NSRect(origin: .zero, size: size)
+        hosting.autoresizingMask = [.width, .height]
+        panel.contentView = hosting
+        panel.onResign = { [weak self, weak panel] in
+            DispatchQueue.main.async {
+                if let self, let cur = self.petMenuPanel, cur === panel { self.hidePetContextMenu() }
+            }
+        }
+        // kind == roles: anchor is panel origin passed from caller; main: anchor is mouse location
+        var origin: NSPoint
+        if kind == "roles" {
+            origin = anchor
+        } else {
+            origin = NSPoint(x: anchor.x - 14, y: anchor.y - size.height + 14)
+        }
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(anchor) }) ?? NSScreen.main
+        if let vis = screen?.visibleFrame {
+            origin.x = max(vis.minX + 4, min(origin.x, vis.maxX - size.width - 4))
+            origin.y = max(vis.minY + 4, min(origin.y, vis.maxY - size.height - 4))
+        }
+        panel.setFrameOrigin(origin)
+        petMenuPanel = panel
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+        panel.orderFrontRegardless()
     }
 
     func openSettingsWindow() {
@@ -3096,18 +3137,19 @@ final class PetController: NSObject, ObservableObject {
             return
         }
         let vis = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let winW = min(1120, max(920, vis.width - 80))
-        let winH = min(840, max(760, vis.height - 80))
+        let winW = min(1260, max(1100, vis.width - 100))
+        let winH = min(880, max(760, vis.height - 100))
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: winW, height: winH), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         w.title = "OpenMoyu · 小监工工作台"
         w.isReleasedWhenClosed = false
-        w.minSize = NSSize(width: 900, height: 720)
-        w.center()
+        w.minSize = NSSize(width: 1080, height: 720)
         w.appearance = NSAppearance(named: .aqua)
         w.backgroundColor = NSColor(calibratedRed: 0.96, green: 0.97, blue: 0.92, alpha: 1)
         w.titlebarAppearsTransparent = true
         let hosting = NSHostingController(rootView: SettingsView(app: self))
         w.contentViewController = hosting
+        w.setContentSize(NSSize(width: winW, height: winH))
+        w.center()
         settingsWindow = w
         NotificationCenter.default.addObserver(self, selector: #selector(settingsWindowWillClose(_:)), name: NSWindow.willCloseNotification, object: w)
         w.makeKeyAndOrderFront(nil)

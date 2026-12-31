@@ -53,6 +53,10 @@ if [ -d "$ROOT/assets/avatars" ]; then
   mkdir -p "$OUT/Contents/Resources/assets/avatars"
   cp "$ROOT/assets/avatars/"*.png "$OUT/Contents/Resources/assets/avatars/"
 fi
+if [ -f "$ROOT/assets/design/pet.png" ]; then
+  mkdir -p "$OUT/Contents/Resources/assets/design"
+  cp "$ROOT/assets/design/pet.png" "$OUT/Contents/Resources/assets/design/pet.png"
+fi
 
 cat > "$OUT/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

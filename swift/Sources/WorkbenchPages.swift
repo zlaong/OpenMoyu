@@ -39,7 +39,7 @@ private func wbClock(_ at: Double) -> String {
 
 private func wbDayLabel(_ at: Double) -> String {
     let f = DateFormatter()
-    f.dateFormat = "M月d日"
+    f.dateFormat = "M 月 d 日"
     let day = f.string(from: Date(timeIntervalSinceReferenceDate: at))
     return wbSameDay(at) ? "今天 · \(day)" : day
 }
@@ -127,11 +127,11 @@ struct WBCard<Content: View>: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 RoundedRectangle(cornerRadius: 2).fill(accent).frame(width: 4, height: 12)
-                Text(title).font(.system(size: 13.5, weight: .bold)).foregroundColor(WB.brown)
+                Text(title).font(.system(size: 14, weight: .bold)).foregroundColor(WB.brown)
                 Spacer(minLength: 6)
                 if !note.isEmpty {
                     Text(note)
-                        .font(.system(size: 10.5, weight: .bold))
+                        .font(.system(size: 11.5, weight: .bold))
                         .foregroundColor(WB.greenDeep)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 2)
@@ -159,7 +159,7 @@ struct WBBean: View {
     var body: some View {
         let info = wbEmotionInfo(emotion)
         Text(info.label)
-            .font(.system(size: 10.5, weight: .bold))
+            .font(.system(size: 11.5, weight: .bold))
             .foregroundColor(.white)
             .padding(.horizontal, 10)
             .padding(.vertical, 3)
@@ -182,6 +182,17 @@ struct WBBean: View {
     }
 }
 
+private struct WBTail: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        p.addQuadCurve(to: CGPoint(x: rect.midX, y: rect.maxY), control: CGPoint(x: rect.minX + rect.width * 0.28, y: rect.maxY - rect.height * 0.15))
+        p.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.minY), control: CGPoint(x: rect.maxX - rect.width * 0.28, y: rect.maxY - rect.height * 0.15))
+        p.closeSubpath()
+        return p
+    }
+}
+
 /// 与桌宠头顶一致的纸团台词气泡
 struct WBSpeechBubble: View {
     let text: String
@@ -189,10 +200,17 @@ struct WBSpeechBubble: View {
     var fontSize: CGFloat = 13.5
 
     var body: some View {
-        VStack(spacing: -4) {
+        ZStack(alignment: .bottom) {
+            WBTail()
+                .fill(Color(hex: "#fbf4e4"))
+                .frame(width: 18, height: 12)
+                .offset(y: 7)
+                .zIndex(0)
             ZStack(alignment: .topLeading) {
                 (wbHighlighted(text).font(.system(size: fontSize, weight: .semibold)).foregroundColor(WB.brown))
                     .lineSpacing(3)
+                    .lineLimit(5)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 14)
                     .padding(.top, 18)
                     .padding(.bottom, 12)
@@ -209,12 +227,8 @@ struct WBSpeechBubble: View {
                 WBBean(emotion: emotion).offset(x: 14, y: -10)
             }
             .padding(.top, 12)
-            Rectangle()
-                .fill(Color(hex: "#fbf4e4"))
-                .frame(width: 13, height: 13)
-                .overlay(Rectangle().strokeBorder(Color(hex: "#b89b7a").opacity(0.42), lineWidth: 0.6))
-                .rotationEffect(.degrees(45))
-                .offset(y: -7)
+            .padding(.bottom, 5)
+            .zIndex(1)
         }
     }
 }
@@ -231,19 +245,8 @@ struct TodayPageView: View {
         let todayReports = s.journal.reports.filter { wbSameDay($0.at) }.sorted { $0.at > $1.at }
         let doneToday = s.journal.sessions.filter { $0.status == "done" && wbSameDay($0.endedAt) }.count
         let waitCount = s.waiting.count
-        let subline: String = {
-            if !s.connected { return "还没连上 OpenCode，先去「设置」里看一眼服务状态" }
-            if s.running.isEmpty && waitCount == 0 { return "现在没有正在盯的会话，她正在桌面待命" }
-            if waitCount > 0 { return "她正替你盯着 \(s.running.count) 个会话，有 \(waitCount) 件事等你拍板" }
-            return "她正替你盯着 \(s.running.count) 个会话，暂时不用你出手"
-        }()
-
         VStack(alignment: .leading, spacing: 14) {
-            Text(subline)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(WB.brown2)
-
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
                 statCard(icon: "eye.fill", tint: WB.blue, value: "\(s.running.count)", label: "正在盯的会话")
                 statCard(icon: "hand.raised.fill", tint: Color(hex: "#d9a52e"), value: "\(waitCount)", label: "等你拍板")
                 statCard(icon: "checkmark.circle.fill", tint: WB.green, value: "\(doneToday)", label: "今日完成")
@@ -260,7 +263,7 @@ struct TodayPageView: View {
                     summaryCard(todayReports: todayReports, doneToday: doneToday)
                     petNowCard(todayReports: todayReports)
                 }
-                .frame(width: 288)
+                .frame(width: 348)
             }
         }
     }
@@ -270,12 +273,12 @@ struct TodayPageView: View {
             RoundedRectangle(cornerRadius: 2).fill(tint).frame(width: 3, height: 26)
             VStack(alignment: .leading, spacing: 2) {
                 Text(value)
-                    .font(.system(size: 22, weight: .bold))
+                    .font(.system(size: 24, weight: .bold))
                     .foregroundColor(WB.brown)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                 Text(label)
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(WB.brown2)
             }
             Spacer(minLength: 0)
@@ -301,26 +304,26 @@ struct TodayPageView: View {
                         HStack(spacing: 6) {
                             Text(w.sessionTitle).font(.system(size: 12.5, weight: .bold)).foregroundColor(WB.brown).lineLimit(1)
                             Text(w.kind == "question" ? "等你回答" : "等你确认")
-                                .font(.system(size: 10, weight: .bold))
+                                .font(.system(size: 11.5, weight: .bold))
                                 .foregroundColor(WB.yellow)
                                 .padding(.horizontal, 7).padding(.vertical, 2)
                                 .background(Capsule().fill(WB.yellowSoft))
                         }
                         if let res = w.resources.first, !res.isEmpty {
                             Text("要处理 \(res)")
-                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                                 .foregroundColor(Color(hex: "#7a5b1c"))
                                 .lineLimit(1)
                                 .padding(.horizontal, 6).padding(.vertical, 1)
                                 .background(RoundedRectangle(cornerRadius: 5).fill(Color.white.opacity(0.75)))
                         } else if !w.title.isEmpty {
-                            Text(w.title).font(.system(size: 11, weight: .semibold)).foregroundColor(Color(hex: "#7a5b1c")).lineLimit(1)
+                            Text(w.title).font(.system(size: 11.5, weight: .semibold)).foregroundColor(Color(hex: "#7a5b1c")).lineLimit(1)
                         }
                         HStack(spacing: 7) {
                             Button {
                                 app.showMenuPanel()
                             } label: {
-                                Text("去处理").font(.system(size: 11, weight: .bold)).foregroundColor(WB.greenDeep)
+                                Text("去处理").font(.system(size: 11.5, weight: .bold)).foregroundColor(WB.greenDeep)
                                     .padding(.horizontal, 11).padding(.vertical, 5)
                                     .background(RoundedRectangle(cornerRadius: 8).fill(WB.greenSoft))
                                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(WB.greenLine, lineWidth: 1))
@@ -328,7 +331,7 @@ struct TodayPageView: View {
                             Button {
                                 app.openWorkbench(page: .sessions, sessionId: w.sessionId)
                             } label: {
-                                Text("查看上下文").font(.system(size: 11, weight: .bold)).foregroundColor(WB.brown)
+                                Text("查看上下文").font(.system(size: 11.5, weight: .bold)).foregroundColor(WB.brown)
                                     .padding(.horizontal, 11).padding(.vertical, 5)
                                     .background(RoundedRectangle(cornerRadius: 8).fill(WB.paper))
                                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(WB.line, lineWidth: 1))
@@ -363,19 +366,19 @@ struct TodayPageView: View {
                                 Text(p.title).font(.system(size: 12.5, weight: .bold)).foregroundColor(WB.brown).lineLimit(1)
                                 HStack(spacing: 5) {
                                     Text(p.model.isEmpty ? app.skinTable[p.skinId]?.modelLabel ?? p.skinId : p.model)
-                                        .font(.system(size: 10, weight: .bold))
+                                        .font(.system(size: 11.5, weight: .bold))
                                         .foregroundColor(WB.blue)
                                         .padding(.horizontal, 6).padding(.vertical, 1)
                                         .background(Capsule().fill(WB.blueSoft))
                                     ForEach(p.steps.suffix(3)) { step in
                                         Text(step.label)
-                                            .font(.system(size: 10, weight: .semibold))
+                                            .font(.system(size: 11.5, weight: .semibold))
                                             .foregroundColor(Color(hex: "#5d728a"))
                                             .padding(.horizontal, 5).padding(.vertical, 1)
                                             .background(RoundedRectangle(cornerRadius: 5).fill(Color(hex: "#eef3f8")))
                                     }
                                     Text("已跑 \(wbDuration(seconds: max(0, nowSec() - p.startedAt)))")
-                                        .font(.system(size: 10, weight: .semibold))
+                                        .font(.system(size: 11.5, weight: .semibold))
                                         .foregroundColor(WB.brown3)
                                         .lineLimit(1)
                                 }
@@ -385,7 +388,7 @@ struct TodayPageView: View {
                                 app.openWorkbench(page: .sessions, sessionId: p.id)
                             } label: {
                                 Text("查看思路 ›")
-                                    .font(.system(size: 10.5, weight: .bold))
+                                    .font(.system(size: 11.5, weight: .bold))
                                     .foregroundColor(WB.greenDeep)
                                     .padding(.horizontal, 8).padding(.vertical, 4)
                                     .background(RoundedRectangle(cornerRadius: 8).fill(WB.paper))
@@ -409,12 +412,12 @@ struct TodayPageView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(latest) { r in
                         HStack(alignment: .top, spacing: 8) {
-                            Text(wbClock(r.at)).font(.system(size: 10.5, weight: .bold)).foregroundColor(WB.brown3).frame(width: 36, alignment: .leading)
+                            Text(wbClock(r.at)).font(.system(size: 11.5, weight: .bold)).foregroundColor(WB.brown3).frame(width: 36, alignment: .leading)
                             VStack(alignment: .leading, spacing: 3) {
-                                wbHighlighted(r.text).font(.system(size: 12, weight: .semibold)).foregroundColor(WB.brown).lineLimit(2)
+                                wbHighlighted(r.text).font(.system(size: 12.5, weight: .semibold)).foregroundColor(WB.brown).lineLimit(2)
                                 HStack(spacing: 5) {
                                     Text(wbEmotionInfo(r.emotion).label)
-                                        .font(.system(size: 9.5, weight: .bold))
+                                        .font(.system(size: 11.5, weight: .bold))
                                         .foregroundColor(wbEmotionInfo(r.emotion).fg)
                                         .padding(.horizontal, 6).padding(.vertical, 1)
                                         .background(Capsule().fill(wbEmotionInfo(r.emotion).bg))
@@ -422,7 +425,7 @@ struct TodayPageView: View {
                                         Button {
                                             app.openWorkbench(page: .sessions, sessionId: r.sessionId)
                                         } label: {
-                                            Text(r.sessionTitle).font(.system(size: 10, weight: .semibold)).foregroundColor(WB.greenDeep).lineLimit(1)
+                                            Text(r.sessionTitle).font(.system(size: 11.5, weight: .semibold)).foregroundColor(WB.greenDeep).lineLimit(1)
                                         }.buttonStyle(.plain)
                                     }
                                 }
@@ -433,7 +436,7 @@ struct TodayPageView: View {
                     Button {
                         app.openWorkbench(page: .reports)
                     } label: {
-                        Text("查看全部播报 →").font(.system(size: 10.5, weight: .bold)).foregroundColor(WB.green)
+                        Text("查看全部播报 →").font(.system(size: 11.5, weight: .bold)).foregroundColor(WB.green)
                     }.buttonStyle(.plain)
                 }
             }
@@ -453,7 +456,7 @@ struct TodayPageView: View {
                 summaryLine("出错中断", "\(errorToday) 次")
                 summaryLine("平均耗时", avg)
                 Text("今天她替你挡下了 \(wbTokens(s.todayTokens)) token 的过程细节，只向你汇报了 \(todayReports.count) 句总结。")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(WB.greenDeep)
                     .padding(.horizontal, 9).padding(.vertical, 7)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -468,7 +471,7 @@ struct TodayPageView: View {
         HStack {
             Text(label).font(.system(size: 11.5, weight: .semibold)).foregroundColor(WB.brown2)
             Spacer()
-            Text(value).font(.system(size: 13, weight: .bold)).foregroundColor(WB.brown)
+            Text(value).font(.system(size: 13.5, weight: .bold)).foregroundColor(WB.brown)
         }
     }
 
@@ -481,18 +484,26 @@ struct TodayPageView: View {
         return WBCard(title: "她现在的样子") {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .bottom, spacing: 8) {
-                    avatar(skinId, size: 62)
-                    WBSpeechBubble(text: bubbleText, emotion: emotion, fontSize: 11.5)
+                    if let img = app.petImage(for: skinId) {
+                        Image(nsImage: img)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFit()
+                            .frame(width: 88, height: 88)
+                    } else {
+                        avatar(skinId, size: 72)
+                    }
+                    WBSpeechBubble(text: bubbleText, emotion: emotion, fontSize: 12.5)
                 }
                 HStack(spacing: 6) {
-                    Text(statusIcon(s.todayMood)).font(.system(size: 10, weight: .bold)).foregroundColor(WB.blue)
-                    Text(s.todayStatusLabel).font(.system(size: 11, weight: .bold)).foregroundColor(WB.blue)
+                    Text(statusIcon(s.todayMood)).font(.system(size: 11.5, weight: .bold)).foregroundColor(WB.blue)
+                    Text(s.todayStatusLabel).font(.system(size: 11.5, weight: .bold)).foregroundColor(WB.blue)
                 }
                 .padding(.horizontal, 10).padding(.vertical, 4)
                 .background(Capsule().fill(WB.paper))
                 .overlay(Capsule().strokeBorder(WB.line, lineWidth: 1))
                 Text("单击互动 · 双击打开 OpenCode · 右键可静音、贪睡、切换角色")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(WB.brown3)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -560,7 +571,7 @@ struct SessionsPageView: View {
                     }
                 }
             }
-            .frame(width: 238)
+            .frame(width: 268)
 
             if let s = selected {
                 SessionDetailView(app: app, store: store, session: s)
@@ -582,13 +593,13 @@ struct SessionsPageView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 5) {
                     Circle().fill(st.fg).frame(width: 6, height: 6)
-                    Text(s.title).font(.system(size: 12, weight: .bold)).foregroundColor(WB.brown).lineLimit(1)
+                    Text(s.title).font(.system(size: 12.5, weight: .bold)).foregroundColor(WB.brown).lineLimit(1)
                 }
                 HStack(spacing: 5) {
-                    Text(s.model.isEmpty ? "未知模型" : s.model).font(.system(size: 10, weight: .semibold)).foregroundColor(WB.brown2).lineLimit(1)
+                    Text(s.model.isEmpty ? "未知模型" : s.model).font(.system(size: 11.5, weight: .semibold)).foregroundColor(WB.brown2).lineLimit(1)
                     Spacer(minLength: 0)
-                    Text(runningInfo?.statusLabel ?? st.label).font(.system(size: 10, weight: .bold)).foregroundColor(st.fg).lineLimit(1)
-                    Text(wbSessionElapsed(s, now: store.snapshot.updatedAt > 0 ? store.snapshot.updatedAt : nowSec())).font(.system(size: 10, weight: .semibold)).foregroundColor(WB.brown2).lineLimit(1)
+                    Text(runningInfo?.statusLabel ?? st.label).font(.system(size: 11.5, weight: .bold)).foregroundColor(st.fg).lineLimit(1)
+                    Text(wbSessionElapsed(s, now: store.snapshot.updatedAt > 0 ? store.snapshot.updatedAt : nowSec())).font(.system(size: 11.5, weight: .semibold)).foregroundColor(WB.brown2).lineLimit(1)
                 }
             }
             .padding(.horizontal, 10)
@@ -627,7 +638,7 @@ struct SessionDetailView: View {
                     Text(session.title).font(.system(size: 16, weight: .bold)).foregroundColor(WB.brown)
                     HStack(spacing: 6) {
                         Text(statusLabel)
-                            .font(.system(size: 10, weight: .bold))
+                            .font(.system(size: 11.5, weight: .bold))
                             .foregroundColor(session.status == "error" ? WB.red : (session.status == "done" ? WB.greenDeep : WB.blue))
                             .padding(.horizontal, 7).padding(.vertical, 2)
                             .background(Capsule().fill(session.status == "error" ? WB.redSoft : (session.status == "done" ? WB.greenSoft : WB.blueSoft)))
@@ -636,7 +647,7 @@ struct SessionDetailView: View {
                                 Image(nsImage: img).resizable().scaledToFill().frame(width: 15, height: 15).clipShape(Circle())
                             }
                             Text([app.skinTable[session.skinId]?.label ?? "", session.model].filter { !$0.isEmpty }.joined(separator: " · "))
-                                .font(.system(size: 11, weight: .semibold)).foregroundColor(WB.brown2)
+                                .font(.system(size: 11.5, weight: .semibold)).foregroundColor(WB.brown2)
                         }
                     }
                 }
@@ -645,7 +656,7 @@ struct SessionDetailView: View {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(copyText(), forType: .string)
                 } label: {
-                    Text("复制复盘").font(.system(size: 11, weight: .bold)).foregroundColor(WB.brown)
+                    Text("复制复盘").font(.system(size: 11.5, weight: .bold)).foregroundColor(WB.brown)
                         .padding(.horizontal, 10).padding(.vertical, 5)
                         .background(RoundedRectangle(cornerRadius: 8).fill(WB.paper))
                         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(WB.line, lineWidth: 1))
@@ -653,7 +664,7 @@ struct SessionDetailView: View {
                 Button {
                     app.openOpenCode()
                 } label: {
-                    Text("在 OpenCode 中打开 ↗").font(.system(size: 11, weight: .bold)).foregroundColor(WB.greenDeep)
+                    Text("在 OpenCode 中打开 ↗").font(.system(size: 11.5, weight: .bold)).foregroundColor(WB.greenDeep)
                         .padding(.horizontal, 10).padding(.vertical, 5)
                         .background(RoundedRectangle(cornerRadius: 8).fill(WB.greenSoft))
                         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(WB.greenLine, lineWidth: 1))
@@ -663,15 +674,15 @@ struct SessionDetailView: View {
             // 一句话结论
             VStack(alignment: .leading, spacing: 4) {
                 Text(session.status == "done" ? "一句话结论" : (session.status == "error" ? "一句话结论 · 出错" : "一句话进展"))
-                    .font(.system(size: 10.5, weight: .bold))
+                    .font(.system(size: 11.5, weight: .bold))
                     .foregroundColor(session.status == "error" ? WB.red : (session.status == "done" ? WB.greenDeep : WB.blue))
                 Text(session.conclusion.isEmpty ? "会话还在进行中，她会在有阶段性结果时向你汇报。" : session.conclusion)
-                    .font(.system(size: 13.5, weight: .bold))
+                    .font(.system(size: 14, weight: .bold))
                     .foregroundColor(WB.brown)
                     .fixedSize(horizontal: false, vertical: true)
                 if !session.conclusionSub.isEmpty {
                     Text(session.conclusionSub)
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 11.5, weight: .semibold))
                         .foregroundColor(WB.brown2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -691,7 +702,7 @@ struct SessionDetailView: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     Text("执行思路 · 关键节点").font(.system(size: 12.5, weight: .bold)).foregroundColor(WB.brown)
-                    Text("\(session.nodes.count) 个节点，悬停可标记走偏").font(.system(size: 10.5, weight: .semibold)).foregroundColor(WB.brown3)
+                    Text("\(session.nodes.count) 个节点，悬停可标记走偏").font(.system(size: 11.5, weight: .semibold)).foregroundColor(WB.brown3)
                 }
                 if session.nodes.isEmpty {
                     Text("这个会话还没有留下阶段总结。")
@@ -716,21 +727,21 @@ struct SessionDetailView: View {
                         ForEach(session.steps) { step in
                             HStack(spacing: 8) {
                                 Text(String(step.label.prefix(1)))
-                                    .font(.system(size: 10, weight: .bold))
+                                    .font(.system(size: 11.5, weight: .bold))
                                     .foregroundColor(step.failed ? WB.red : WB.blue)
                                     .frame(width: 22, height: 22)
                                     .background(RoundedRectangle(cornerRadius: 6).fill(step.failed ? WB.redSoft : WB.blueSoft))
                                 Text(step.label).font(.system(size: 11.5, weight: .bold)).foregroundColor(WB.brown)
                                 if !step.detail.isEmpty {
                                     Text(step.detail)
-                                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                                         .foregroundColor(WB.brown2)
                                         .lineLimit(1)
                                         .truncationMode(.middle)
                                 }
                                 Spacer(minLength: 0)
                                 if step.failed {
-                                    Text("失败").font(.system(size: 10, weight: .bold)).foregroundColor(WB.red)
+                                    Text("失败").font(.system(size: 11.5, weight: .bold)).foregroundColor(WB.red)
                                 }
                             }
                             .padding(.horizontal, 8).padding(.vertical, 5)
@@ -754,44 +765,50 @@ struct SessionDetailView: View {
     }
 
     private func nodeRow(_ node: JournalNode, last: Bool) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            VStack(spacing: 0) {
-                Circle()
-                    .fill(node.flagged ? WB.yellowSoft : WB.paper)
-                    .frame(width: 9, height: 9)
-                    .overlay(Circle().strokeBorder(node.flagged ? WB.yellowLine : Color(hex: "#7fb78c"), lineWidth: 2))
-                if !last {
-                    Rectangle().fill(WB.greenLine.opacity(0.45)).frame(width: 2).frame(maxHeight: .infinity)
-                }
-            }
-            .frame(width: 10)
-            .padding(.top, 4)
+        HStack(alignment: .top, spacing: 9) {
+            Circle()
+                .fill(node.flagged ? WB.yellowSoft : WB.paper)
+                .frame(width: 9, height: 9)
+                .overlay(Circle().strokeBorder(node.flagged ? WB.yellowLine : Color(hex: "#7fb78c"), lineWidth: 2))
+                .padding(.top, 4)
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(wbClock(node.at)).font(.system(size: 10, weight: .bold)).foregroundColor(WB.brown3)
-                    Text(node.title).font(.system(size: 12, weight: .bold)).foregroundColor(WB.brown)
+                    Text(wbClock(node.at)).font(.system(size: 11.5, weight: .bold)).foregroundColor(WB.brown3)
+                    Text(node.title).font(.system(size: 12.5, weight: .bold)).foregroundColor(WB.brown)
                     Spacer(minLength: 0)
                     Button {
                         app.toggleJournalNodeFlag(sessionId: session.id, nodeId: node.id)
                     } label: {
-                        Text(node.flagged ? "⚑ 已标记走偏" : "⚑ 这里走偏了")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(node.flagged ? WB.yellow : WB.brown3)
-                            .padding(.horizontal, 5).padding(.vertical, 2)
-                            .background(RoundedRectangle(cornerRadius: 5).fill(node.flagged ? WB.yellowSoft : Color.clear))
+                        HStack(spacing: 3) {
+                            Image(systemName: "flag.fill").font(.system(size: 11.5))
+                            Text(node.flagged ? "已标记走偏" : "这里走偏了").font(.system(size: 11.5, weight: .bold))
+                        }
+                        .foregroundColor(node.flagged ? WB.yellow : WB.brown3)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(RoundedRectangle(cornerRadius: 5).fill(node.flagged ? WB.yellowSoft : Color.clear))
                     }.buttonStyle(.plain)
                 }
                 wbHighlighted(node.text).font(.system(size: 11.5, weight: .semibold)).foregroundColor(WB.brown2)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.bottom, last ? 2 : 10)
+            .padding(.bottom, last ? 2 : 12)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .leading) {
+            if !last {
+                Rectangle()
+                    .fill(WB.greenLine.opacity(0.55))
+                    .frame(width: 2)
+                    .padding(.top, 13)
+                    .padding(.leading, 3.5)
+            }
         }
     }
 
     private func metricBox(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.system(size: 10, weight: .semibold)).foregroundColor(WB.brown2)
+            Text(label).font(.system(size: 11.5, weight: .semibold)).foregroundColor(WB.brown2)
             Text(value).font(.system(size: 12.5, weight: .bold)).foregroundColor(WB.brown).lineLimit(1).minimumScaleFactor(0.75)
         }
         .padding(.horizontal, 9).padding(.vertical, 7)
@@ -831,9 +848,9 @@ struct ReportsPageView: View {
                         filter = f.key
                     } label: {
                         Text(f.label)
-                            .font(.system(size: 11, weight: .bold))
+                            .font(.system(size: 11.5, weight: .bold))
                             .foregroundColor(filter == f.key ? WB.greenDeep : WB.brown2)
-                            .padding(.horizontal, 12).padding(.vertical, 5)
+                            .padding(.horizontal, 13).padding(.vertical, 6)
                             .background(Capsule().fill(filter == f.key ? WB.greenSoft : WB.paper))
                             .overlay(Capsule().strokeBorder(filter == f.key ? WB.greenLine : WB.line, lineWidth: 1))
                     }.buttonStyle(.plain)
@@ -841,7 +858,7 @@ struct ReportsPageView: View {
                 Spacer(minLength: 0)
             }
 
-            WBCard(title: "播报时间线", note: list.isEmpty ? "" : "\(list.count) 条") {
+            VStack(alignment: .leading, spacing: 0) {
                 if list.isEmpty {
                     Text("这一类的播报还没有记录。")
                         .font(.system(size: 11.5, weight: .semibold))
@@ -849,19 +866,25 @@ struct ReportsPageView: View {
                         .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.vertical, 18)
                 } else {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(grouped(list), id: \.0) { day, items in
-                            Text(day)
-                                .font(.system(size: 10.5, weight: .bold))
-                                .foregroundColor(WB.brown3)
-                                .padding(.top, 8).padding(.bottom, 3)
-                            ForEach(items) { r in
-                                reportRow(r)
-                            }
+                    ForEach(grouped(list), id: \.0) { day, items in
+                        Text(day)
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundColor(WB.brown3)
+                            .padding(.top, 10).padding(.bottom, 4)
+                        ForEach(items) { r in
+                            reportRow(r)
                         }
                     }
                 }
             }
+            .padding(.horizontal, 16).padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(WB.paper)
+                    .shadow(color: Color(hex: "#5e462c").opacity(0.07), radius: 3, x: 0, y: 2)
+            )
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(WB.line.opacity(0.7), lineWidth: 1))
         }
     }
 
@@ -879,13 +902,13 @@ struct ReportsPageView: View {
     private func reportRow(_ r: JournalReport) -> some View {
         let e = wbEmotionInfo(r.emotion)
         return HStack(alignment: .top, spacing: 9) {
-            Text(wbClock(r.at)).font(.system(size: 10.5, weight: .bold)).foregroundColor(WB.brown3).frame(width: 38, alignment: .leading)
+            Text(wbClock(r.at)).font(.system(size: 11.5, weight: .bold)).foregroundColor(WB.brown3).frame(width: 38, alignment: .leading)
             VStack(alignment: .leading, spacing: 4) {
-                wbHighlighted(r.text).font(.system(size: 12, weight: .semibold)).foregroundColor(WB.brown)
+                wbHighlighted(r.text).font(.system(size: 12.5, weight: .semibold)).foregroundColor(WB.brown)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 6) {
                     Text(e.label)
-                        .font(.system(size: 9.5, weight: .bold))
+                        .font(.system(size: 11.5, weight: .bold))
                         .foregroundColor(e.fg)
                         .padding(.horizontal, 6).padding(.vertical, 1)
                         .background(Capsule().fill(e.bg))
@@ -893,12 +916,12 @@ struct ReportsPageView: View {
                         Button {
                             app.openWorkbench(page: .sessions, sessionId: r.sessionId)
                         } label: {
-                            Text("\(r.sessionTitle) →").font(.system(size: 10.5, weight: .bold)).foregroundColor(WB.greenDeep)
+                            Text("\(r.sessionTitle) →").font(.system(size: 11.5, weight: .bold)).foregroundColor(WB.greenDeep)
                         }.buttonStyle(.plain)
                     } else {
-                        Text(r.sessionTitle).font(.system(size: 10.5, weight: .semibold)).foregroundColor(WB.brown2)
+                        Text(r.sessionTitle).font(.system(size: 11.5, weight: .semibold)).foregroundColor(WB.brown2)
                     }
-                    Text("· \(r.state)").font(.system(size: 10.5, weight: .semibold)).foregroundColor(WB.brown2)
+                    Text("· \(r.state)").font(.system(size: 11.5, weight: .semibold)).foregroundColor(WB.brown2)
                 }
             }
             Spacer(minLength: 0)
@@ -910,70 +933,130 @@ struct ReportsPageView: View {
     }
 }
 
-// MARK: - 角色与播报：播报风格卡片
+// MARK: - 角色与播报
 
-struct SpeechStyleCard: View {
+struct RolePickerCard: View {
     @ObservedObject var app: PetController
     let snap: SettingsSnapshot
 
     var body: some View {
-        WBCard(title: "播报风格", note: "改完立即生效") {
-            HStack(alignment: .top, spacing: 16) {
-                VStack(alignment: .leading, spacing: 12) {
-                    fieldBlock("话量", hint: "影响她主动总结的频率与长度") {
-                        seg(options: [("quiet", "安静"), ("normal", "标准"), ("chatty", "话多")], selected: snap.sayCadence) { app.setSayCadence($0) }
-                    }
-                    fieldBlock("语气倾向", hint: "决定情绪名牌和措辞") {
-                        seg(options: [("normal", "平常"), ("tease", "轻度吐槽"), ("encourage", "多些鼓励")], selected: snap.sayTone) { app.setSayTone($0) }
-                    }
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("播报时机").font(.system(size: 12, weight: .bold)).foregroundColor(WB.brown).padding(.bottom, 4)
-                        eventToggle("阶段总结", detail: "每完成一个关键步骤，用一句话说清意图", on: snap.sayEventSummary) { app.setSayEvent("summary", $0) }
-                        eventToggle("需要我出手", detail: "权限确认、表单提问时立刻提醒", on: snap.sayEventWait) { app.setSayEvent("wait", $0) }
-                        eventToggle("任务完成 / 出错", detail: "给出结论、耗时和花费", on: snap.sayEventResult) { app.setSayEvent("result", $0) }
-                        eventToggle("空闲闲聊", detail: "没事时偶尔冒个泡（可能打扰专注）", on: snap.sayEventIdle) { app.setSayEvent("idle", $0) }
+        WBCard(title: "选择角色", note: snap.skinMode == "auto" ? "跟随活跃模型" : "固定形象") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    ForEach(snap.skins) { s in
+                        let active = snap.skinMode == "fixed" ? snap.skinId == s.id : snap.effectiveSkinId == s.id
+                        Button {
+                            app.selectSkin(s.id)
+                        } label: {
+                            VStack(spacing: 6) {
+                                ZStack(alignment: .topTrailing) {
+                                    ZStack {
+                                        Circle().fill(paletteBg(s.id))
+                                        if let img = app.avatarImage(for: s.id) {
+                                            Image(nsImage: img)
+                                                .resizable()
+                                                .interpolation(.high)
+                                                .scaledToFill()
+                                                .frame(width: 48, height: 48)
+                                                .scaleEffect(1.22, anchor: UnitPoint(x: 0.48, y: 0.72))
+                                                .frame(width: 48, height: 48)
+                                                .clipped()
+                                        }
+                                    }
+                                    .frame(width: 48, height: 48)
+                                    .clipShape(Circle())
+                                    .overlay(Circle().strokeBorder(Color.white, lineWidth: 2.5))
+                                    .overlay(Circle().strokeBorder(paletteRing(s.id), lineWidth: 1.5).padding(-1))
+                                    if snap.skinMode == "fixed" && snap.skinId == s.id {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.system(size: 13.5))
+                                            .foregroundColor(WB.green)
+                                            .background(Circle().fill(Color.white).frame(width: 11, height: 11))
+                                            .offset(x: 2, y: -1)
+                                    }
+                                }
+                                Text(s.label)
+                                    .font(.system(size: 12.5, weight: .bold))
+                                    .foregroundColor(WB.brown)
+                                    .lineLimit(1)
+                                Text(s.modelLabel)
+                                    .font(.system(size: 11.5, weight: .bold))
+                                    .foregroundColor(Color(hex: "#8a6410"))
+                                    .padding(.horizontal, 6).padding(.vertical, 1)
+                                    .background(Capsule().fill(Color(hex: "#ffe9a8")))
+                            }
+                            .padding(.vertical, 9).padding(.horizontal, 4)
+                            .frame(maxWidth: .infinity)
+                            .background(
+                                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                    .fill(active ? Color(hex: "#f3faf0") : WB.paper)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                    .strokeBorder(active ? WB.greenLine : WB.line.opacity(0.7), lineWidth: active ? 1.5 : 1)
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                VStack(alignment: .center, spacing: 8) {
-                    Text("实时预览").font(.system(size: 12, weight: .bold)).foregroundColor(WB.brown)
-                    Text("调完看看她这样说合不合适").font(.system(size: 10.5, weight: .semibold)).foregroundColor(WB.brown2)
-                    if let img = app.avatarImage(for: snap.skinId) {
-                        Image(nsImage: img)
-                            .resizable()
-                            .interpolation(.high)
-                            .scaledToFill()
-                            .frame(width: 46, height: 46)
-                            .clipShape(Circle())
-                            .overlay(Circle().strokeBorder(Color.white, lineWidth: 2))
-                            .overlay(Circle().strokeBorder(WB.greenLine, lineWidth: 1.5).padding(-1.5))
-                            .padding(.top, 4)
-                    }
-                    let p = preview(snap.sayCadence, snap.sayTone)
-                    WBSpeechBubble(text: p.text, emotion: p.emotion, fontSize: 12.5)
-                        .padding(.horizontal, 4)
-                    Text("话量只影响主动播报，不影响「等你确认」和「出错」这类必须让你知道的提醒。")
-                        .font(.system(size: 10, weight: .semibold))
+                HStack(spacing: 6) {
+                    Text(snap.skinMode == "fixed" ? "当前固定「\(snap.skins.first(where: { $0.id == snap.skinId })?.label ?? snap.skinId)」，点卡片直接切换。" : "谁在干活就显示谁；点卡片会固定为该角色。")
+                        .font(.system(size: 11.5, weight: .semibold))
                         .foregroundColor(WB.brown3)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if snap.skinMode == "fixed" {
+                        Button("恢复跟随活跃模型") { app.setSkinMode("auto") }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundColor(WB.greenDeep)
+                    }
                 }
-                .padding(.horizontal, 12).padding(.vertical, 10)
-                .frame(width: 248)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(WB.paper))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(WB.line.opacity(0.7), lineWidth: 1))
             }
         }
     }
 
-    private func fieldBlock<Content: View>(_ title: String, hint: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 5) {
-                Text(title).font(.system(size: 12, weight: .bold)).foregroundColor(WB.brown)
-                Text(hint).font(.system(size: 10, weight: .semibold)).foregroundColor(WB.brown3)
+    private func paletteBg(_ id: String) -> Color {
+        switch id {
+        case "claude": return Color(hex: "#fff0e4")
+        case "gpt": return Color(hex: "#e2faf2")
+        case "gemini": return Color(hex: "#f0eaff")
+        default: return Color(hex: "#e3f6fd")
+        }
+    }
+
+    private func paletteRing(_ id: String) -> Color {
+        switch id {
+        case "claude": return Color(hex: "#ffa47c")
+        case "gpt": return Color(hex: "#6fd0b0")
+        case "gemini": return Color(hex: "#b39fe8")
+        default: return Color(hex: "#7ac7e0")
+        }
+    }
+}
+
+struct SpeechStyleControlsCard: View {
+    @ObservedObject var app: PetController
+    let snap: SettingsSnapshot
+
+    var body: some View {
+        WBCard(title: "播报风格") {
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 5) {
+                        Text("话量").font(.system(size: 12.5, weight: .bold)).foregroundColor(WB.brown)
+                        Text("影响她主动总结的频率与长度").font(.system(size: 11.5, weight: .semibold)).foregroundColor(WB.brown3)
+                    }
+                    seg(options: [("quiet", "安静"), ("normal", "标准"), ("chatty", "话多")], selected: snap.sayCadence) { app.setSayCadence($0) }
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 5) {
+                        Text("语气倾向").font(.system(size: 12.5, weight: .bold)).foregroundColor(WB.brown)
+                        Text("决定情绪名牌和措辞").font(.system(size: 11.5, weight: .semibold)).foregroundColor(WB.brown3)
+                    }
+                    seg(options: [("normal", "平常"), ("tease", "轻度吐槽"), ("encourage", "多些鼓励")], selected: snap.sayTone) { app.setSayTone($0) }
+                }
             }
-            content()
         }
     }
 
@@ -983,43 +1066,92 @@ struct SpeechStyleCard: View {
                 let on = key == selected
                 Button { onPick(key) } label: {
                     Text(label)
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(.system(size: 12.5, weight: .semibold))
                         .foregroundColor(on ? WB.greenDeep : WB.brown2)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(on ? WB.paper : Color.clear)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(on ? WB.greenLine : Color.clear, lineWidth: 1.5)
-                        )
+                        .padding(.vertical, 8)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(on ? WB.paper : Color.clear))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(on ? WB.greenLine : Color.clear, lineWidth: 1.5))
                 }.buttonStyle(.plain)
             }
         }
         .padding(3)
         .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color(hex: "#f7f0e2")))
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(WB.line.opacity(0.7), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(WB.line.opacity(0.5), lineWidth: 1))
+    }
+}
+
+struct SpeechEventsCard: View {
+    @ObservedObject var app: PetController
+    let snap: SettingsSnapshot
+
+    var body: some View {
+        WBCard(title: "播报时机", note: "按事件开关") {
+            VStack(alignment: .leading, spacing: 0) {
+                eventToggle("阶段总结", detail: "每完成一个关键步骤，用一句话说清意图", on: snap.sayEventSummary) { app.setSayEvent("summary", $0) }
+                eventToggle("需要我出手", detail: "权限确认、表单提问时立刻提醒", on: snap.sayEventWait) { app.setSayEvent("wait", $0) }
+                eventToggle("任务完成 / 出错", detail: "给出结论、耗时和花费", on: snap.sayEventResult) { app.setSayEvent("result", $0) }
+                eventToggle("定期进度汇报", detail: "长任务每隔几分钟报一次进展", on: snap.sayEventProgress) { app.setSayEvent("progress", $0) }
+                eventToggle("空闲闲聊", detail: "没事时偶尔冒个泡（可能打扰专注）", on: snap.sayEventIdle) { app.setSayEvent("idle", $0) }
+            }
+        }
     }
 
     private func eventToggle(_ title: String, detail: String, on: Bool, onChange: @escaping (Bool) -> Void) -> some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.system(size: 11.5, weight: .bold)).foregroundColor(WB.brown)
-                Text(detail).font(.system(size: 10, weight: .semibold)).foregroundColor(WB.brown3)
+                Text(detail).font(.system(size: 11.5, weight: .semibold)).foregroundColor(WB.brown3)
             }
             Spacer(minLength: 8)
             Toggle("", isOn: Binding(get: { on }, set: onChange))
                 .labelsHidden()
                 .toggleStyle(.switch)
-                .tint(WB.green)
-                .controlSize(.small)
+                .tint(Color(hex: "#73b98a"))
+                .controlSize(.regular)
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 7)
         .overlay(alignment: .top) {
             Rectangle().fill(WB.line.opacity(0.45)).frame(height: 1)
         }
+    }
+}
+
+struct SpeechPreviewCard: View {
+    @ObservedObject var app: PetController
+    let snap: SettingsSnapshot
+
+    var body: some View {
+        VStack(alignment: .center, spacing: 8) {
+            Text("实时预览").font(.system(size: 13.5, weight: .bold)).foregroundColor(WB.brown)
+            Text("调完看看她这样说合不合适").font(.system(size: 11.5, weight: .semibold)).foregroundColor(WB.brown2)
+            if let img = app.petImage(for: snap.effectiveSkinId) {
+                Image(nsImage: img)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: 118, height: 118)
+                    .padding(.top, 4)
+            }
+            let p = preview(snap.sayCadence, snap.sayTone)
+            WBSpeechBubble(text: p.text, emotion: p.emotion, fontSize: 12.5)
+                .padding(.horizontal, 10)
+                .padding(.top, 4)
+            Text("话量只影响主动播报，不影响「等你确认」和「出错」这类必须让你知道的提醒。")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundColor(WB.brown3)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 4)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 16)
+        .frame(maxWidth: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(WB.paper)
+                .shadow(color: Color(hex: "#5e462c").opacity(0.07), radius: 3, x: 0, y: 2)
+        )
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(WB.line.opacity(0.7), lineWidth: 1))
     }
 
     private func preview(_ amount: String, _ tone: String) -> (emotion: String, text: String) {

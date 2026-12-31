@@ -127,7 +127,7 @@ private struct RunningTimeText: View {
     var body: some View {
         TimelineView(.periodic(from: Date(), by: 1)) { ctx in
             Text(fmtDur(ctx.date.timeIntervalSinceReferenceDate - since))
-                .font(.system(size: 11, weight: .bold).monospacedDigit())
+                .font(.system(size: 11.5, weight: .bold).monospacedDigit())
                 .foregroundColor(AC.brown2)
         }
     }
@@ -139,7 +139,7 @@ private struct WaitTimeText: View {
     var body: some View {
         TimelineView(.periodic(from: Date(), by: 1)) { ctx in
             Text("等了 \(fmtWait(ctx.date.timeIntervalSinceReferenceDate - since))")
-                .font(.system(size: 10, weight: .bold).monospacedDigit())
+                .font(.system(size: 11.5, weight: .bold).monospacedDigit())
                 .foregroundColor(color)
         }
     }
@@ -266,19 +266,13 @@ struct MenuPanelView: View {
             .frame(width: 380)
             .background(
                 RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .fill(LinearGradient(colors: [Color(hex: "#fffdf7"), Color(hex: "#fdf7ea")], startPoint: .top, endPoint: .bottom))
-                    .shadow(color: Color(hex: "#503e2a").opacity(0.28), radius: 14, x: 0, y: 8)
+                    .fill(LinearGradient(colors: [Color(hex: "#fffef8"), Color(hex: "#fbf4e4")], startPoint: .top, endPoint: .bottom))
+                    .shadow(color: Color(hex: "#3c2c1c").opacity(0.30), radius: 22, x: 0, y: 10)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .strokeBorder(Color.white, lineWidth: 3)
+                    .strokeBorder(Color(hex: "#b89b7a").opacity(0.42), lineWidth: 1)
             )
-            .overlay(alignment: .top) {
-                BubbleTail()
-                    .fill(Color(hex: "#d5f2e4"))
-                    .frame(width: 24, height: 12)
-                    .offset(y: -10)
-            }
             .overlay(alignment: .bottom) {
                 if toastVisible {
                     Text("🍃 " + toastText)
@@ -360,74 +354,50 @@ struct MenuPanelView: View {
         let palette = skinPalette(heroSkin)
         let label = app.skinTable[heroSkin]?.label ?? palette.label
         let sum = summary()
-        return ZStack(alignment: .topLeading) {
-            LinearGradient(
-                colors: [Color(hex: "#d5f2e4"), Color(hex: "#eaf7e6"), Color(hex: "#fdf7ea")],
-                startPoint: .top, endPoint: .bottom
-            )
-            Text("🍃").font(.system(size: 11)).rotationEffect(.degrees(-16)).opacity(0.55).offset(x: 10, y: 92)
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    portraitView(skin: heroSkin, palette: palette)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("OpenMoyu")
-                            .font(.system(size: 17, weight: .heavy))
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 9) {
+                portraitView(skin: heroSkin, palette: palette)
+                    .scaleEffect(0.78, anchor: .center)
+                    .frame(width: 42, height: 42)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(label)
+                            .font(.system(size: 13.5, weight: .bold))
                             .foregroundColor(AC.brown)
                             .lineLimit(1)
-                        HStack(spacing: 5) {
-                            Text(label)
-                                .font(.system(size: 9.5, weight: .bold))
-                                .foregroundColor(Color(hex: "#8a6410"))
-                                .lineLimit(1)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(Capsule().fill(Color(hex: "#ffe9a8")))
-                                .overlay(Capsule().stroke(Color.white, lineWidth: 1.5))
-                            Text("· 无人岛日报")
-                                .font(.system(size: 10, weight: .bold))
-                                .tracking(0.3)
-                                .foregroundColor(Color(hex: "#4f9b84"))
-                                .lineLimit(1)
-                        }
+                        Text(sum.pill)
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundColor(sum.fg)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(sum.bg))
+                            .overlay(Capsule().strokeBorder(sum.border, lineWidth: 1))
                     }
-                    Spacer(minLength: 4)
-                    HStack(spacing: 6) {
-                        miniButton(systemName: "arrow.up.right", on: false, tint: Color(hex: "#3d8a63"), help: "打开 OpenCode") {
-                            app.openOpenCode()
-                        }
-                        miniButton(systemName: "eye.fill", on: app.settingsSnapshot.petVisible, tint: Color(hex: "#9a8169"), help: app.settingsSnapshot.petVisible ? "隐藏桌面宠物" : "显示桌面宠物") {
-                            app.togglePetVisibleAction()
-                            showToast(app.settingsSnapshot.petVisible ? "已隐藏桌面宠物" : "已显示桌面宠物")
-                        }
-                        miniButton(systemName: "gearshape.fill", on: false, tint: Color(hex: "#9a8169"), help: "设置") {
-                            app.openSettingsWindow()
-                        }
-                    }
-                }
-                HStack(spacing: 7) {
-                    statusPill(sum)
                     Text(sum.quote)
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundColor(AC.brown)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(AC.brown2)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Color.white)
-                        .shadow(color: AC.brown2.opacity(0.12), radius: 0, x: 0, y: 2)
-                )
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AC.brown2.opacity(0.2), lineWidth: 1.5))
+                Spacer(minLength: 4)
+                HStack(spacing: 5) {
+                    miniButton(systemName: "arrow.up.right", on: false, tint: Color(hex: "#3d8a63"), help: "打开 OpenCode") {
+                        app.openOpenCode()
+                    }
+                    miniButton(systemName: "eye.fill", on: app.settingsSnapshot.petVisible, tint: Color(hex: "#9a8169"), help: app.settingsSnapshot.petVisible ? "隐藏桌面宠物" : "显示桌面宠物") {
+                        app.togglePetVisibleAction()
+                        showToast(app.settingsSnapshot.petVisible ? "已隐藏桌面宠物" : "已显示桌面宠物")
+                    }
+                    miniButton(systemName: "gearshape.fill", on: false, tint: Color(hex: "#9a8169"), help: "打开小监工工作台") {
+                        app.openWorkbench(page: .today)
+                    }
+                }
             }
-            .padding(.horizontal, 13)
-            .padding(.top, 14)
+            .padding(.horizontal, 14)
+            .padding(.top, 13)
             .padding(.bottom, 11)
+            .overlay(alignment: .bottom) { DashedDivider(color: Color(hex: "#dccfbf").opacity(0.55)) }
         }
-        .frame(maxWidth: .infinity)
-        .clipShape(UnevenRoundedRectangle(topLeadingRadius: 23, bottomLeadingRadius: 0, bottomTrailingRadius: 0, topTrailingRadius: 23))
-        .overlay(alignment: .bottom) { DashedDivider(color: Color(hex: "#c6dfc6")) }
     }
 
     private func portraitView(skin: String, palette: SkinPalette) -> some View {
@@ -454,7 +424,7 @@ struct MenuPanelView: View {
             ZStack {
                 Circle().fill(Color(hex: "#7ac97f")).frame(width: 20, height: 20)
                 Circle().strokeBorder(Color.white, lineWidth: 2).frame(width: 20, height: 20)
-                Image(systemName: "leaf.fill").font(.system(size: 8, weight: .bold)).foregroundColor(.white)
+                Image(systemName: "leaf.fill").font(.system(size: 11.5, weight: .bold)).foregroundColor(.white)
             }
             .offset(x: 2, y: 2)
         }
@@ -464,7 +434,7 @@ struct MenuPanelView: View {
     private func statusPill(_ sum: SummaryInfo) -> some View {
         HStack(spacing: 5) {
             Circle().fill(sum.fg).frame(width: 6, height: 6)
-            Text(sum.pill).font(.system(size: 10, weight: .bold)).lineLimit(1)
+            Text(sum.pill).font(.system(size: 11.5, weight: .bold)).lineLimit(1)
         }
         .foregroundColor(sum.fg)
         .padding(.horizontal, 9)
@@ -513,12 +483,7 @@ struct MenuPanelView: View {
                 )
         }
         .frame(height: min(max(bodyContentHeight, 1), maxBodyHeight))
-        .background(
-            ZStack {
-                LinearGradient(colors: [Color(hex: "#fdf7ea"), Color(hex: "#fffdf7")], startPoint: .top, endPoint: .bottom)
-                DottedBackground()
-            }
-        )
+        .background(Color.clear)
         .onPreferenceChange(BodyHeightKey.self) { h in
             if abs(h - bodyContentHeight) > 0.5 { bodyContentHeight = h }
         }
@@ -534,20 +499,23 @@ struct MenuPanelView: View {
         let heroSkin = st?.skinId ?? app.effectiveSkinId
         let heroLabel = app.skinTable[heroSkin]?.label ?? skinPalette(heroSkin).label
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(waiting) { item in
-                if item.kind == "permission" {
-                    permissionCard(item).padding(.bottom, 12)
-                } else {
-                    questionCard(item).padding(.bottom, 12)
+            if !waiting.isEmpty {
+                sectionHeader("等你处理", count: waiting.count).padding(.bottom, 6)
+                ForEach(waiting) { item in
+                    if item.kind == "permission" {
+                        permissionCard(item).padding(.bottom, 8)
+                    } else {
+                        questionCard(item).padding(.bottom, 8)
+                    }
                 }
             }
             if let n = notice {
-                noticeCard(n).padding(.bottom, 11)
+                noticeCard(n).padding(.bottom, 9)
             }
             if offline {
                 offlineCard
             } else if !sessions.isEmpty {
-                sectionHeader(count: sessions.count).padding(.bottom, 8)
+                sectionHeader("活跃对话", count: sessions.count).padding(.top, 3).padding(.bottom, 6)
                 ForEach(sessions) { session in
                     SessionCardView(
                         app: app,
@@ -557,90 +525,55 @@ struct MenuPanelView: View {
                         onIdea: { app.openWorkbench(page: .sessions, sessionId: session.id) },
                         onInterrupt: { interruptSession(session) }
                     )
-                    .padding(.bottom, 9)
+                    .padding(.bottom, 7)
                 }
-            } else if notice == nil {
+            } else if notice == nil && waiting.isEmpty {
                 idleCard(heroSkin: heroSkin, heroLabel: heroLabel)
-            } else {
+            } else if notice == nil {
                 Text("没有其他进行中的对话")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(AC.brown3)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.top, 4)
                     .padding(.bottom, 2)
             }
-            Button {
-                app.openWorkbench(page: .reports)
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 9.5, weight: .bold))
-                    Text("播报记录与历史通知")
-                        .font(.system(size: 10.5, weight: .bold))
+            VStack(spacing: 3) {
+                Text("结果通知 15 分钟后收起，历史记录都在工作台")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(AC.brown2)
+                Button {
+                    app.openWorkbench(page: .reports)
+                } label: {
+                    Text("查看播报记录 →")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundColor(Color(hex: "#4f8a5f"))
                 }
-                .foregroundColor(Color(hex: "#6f8f6c"))
-                .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.top, 8)
-                .padding(.bottom, 2)
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.top, 8)
+            .overlay(alignment: .top) {
+                DashedDivider(color: Color(hex: "#dccfbf").opacity(0.55))
+            }
         }
     }
 
-    private func sectionHeader(count: Int) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: "leaf.fill").font(.system(size: 11, weight: .bold)).foregroundColor(AC.leaf)
-            Text("活跃对话").font(.system(size: 12, weight: .heavy)).foregroundColor(AC.brown)
+    private func sectionHeader(_ title: String, count: Int) -> some View {
+        HStack(spacing: 6) {
+            Text(title).font(.system(size: 11.5, weight: .bold)).foregroundColor(AC.brown2)
             Text("\(count)")
-                .font(.system(size: 10, weight: .bold))
-                .foregroundColor(Color(hex: "#3d8a63"))
-                .padding(.horizontal, 7)
-                .padding(.vertical, 1.5)
-                .background(Capsule().fill(Color(hex: "#dff3e1")))
-                .overlay(Capsule().stroke(Color.white, lineWidth: 1.5))
+                .font(.system(size: 11.5, weight: .bold))
+                .foregroundColor(AC.brown2)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1)
+                .background(Capsule().fill(Color(hex: "#efe7d8")))
             Spacer(minLength: 0)
-            Text("点卡片打开").font(.system(size: 10, weight: .semibold)).foregroundColor(AC.brown3)
         }
-        .padding(.horizontal, 2)
-    }
-
-    // MARK: 等你确认 / 等你回答
-
-    private var tapeStrip: some View {
-        RoundedRectangle(cornerRadius: 2)
-            .fill(LinearGradient(colors: [Color(hex: "#ffd97a"), Color(hex: "#ffc857")], startPoint: .leading, endPoint: .trailing))
-            .frame(width: 58, height: 15)
-            .overlay(
-                HStack(spacing: 4) {
-                    ForEach(0..<5, id: \.self) { _ in
-                        Rectangle().fill(Color.white.opacity(0.22)).frame(width: 4)
-                    }
-                }
-                .padding(.horizontal, 5)
-            )
-            .rotationEffect(.degrees(-3))
-            .shadow(color: Color(hex: "#785a28").opacity(0.2), radius: 1, x: 0, y: 1)
-    }
-
-    private var blueTapeStrip: some View {
-        RoundedRectangle(cornerRadius: 2)
-            .fill(LinearGradient(colors: [Color(hex: "#a8e0f2"), Color(hex: "#7fcde6")], startPoint: .leading, endPoint: .trailing))
-            .frame(width: 58, height: 15)
-            .overlay(
-                HStack(spacing: 4) {
-                    ForEach(0..<5, id: \.self) { _ in
-                        Rectangle().fill(Color.white.opacity(0.24)).frame(width: 4)
-                    }
-                }
-                .padding(.horizontal, 5)
-            )
-            .rotationEffect(.degrees(-3))
-            .shadow(color: Color(hex: "#3f7fa6").opacity(0.2), radius: 1, x: 0, y: 1)
     }
 
     private func waitBadge(_ text: String, question: Bool) -> some View {
         Text(text)
-            .font(.system(size: 10, weight: .heavy))
+            .font(.system(size: 11.5, weight: .heavy))
             .foregroundColor(question ? Color(hex: "#31729c") : Color(hex: "#8a6410"))
             .padding(.horizontal, 9)
             .padding(.vertical, 3)
@@ -652,68 +585,56 @@ struct MenuPanelView: View {
     private func permissionCard(_ w: PendingWaitItem) -> some View {
         let pending = pendingKeys.contains(w.id)
         let first = w.resources.first ?? ""
-        let descParts = [w.resources.dropFirst().joined(separator: "、"), w.message].filter { !$0.isEmpty }
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                waitBadge("🍃 等你确认", question: false)
-                Text(w.actionLabel.isEmpty ? "操作" : w.actionLabel)
-                    .font(.system(size: 10, weight: .heavy))
-                    .foregroundColor(Color(hex: "#9a7424"))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(Color.white.opacity(0.75)))
-                    .overlay(Capsule().strokeBorder(Color(hex: "#f0dfb4"), lineWidth: 1.5))
-                Text(w.sessionTitle)
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundColor(AC.brown2)
+            Text("等你确认 · \(w.actionLabel.isEmpty ? "操作" : w.actionLabel)")
+                .font(.system(size: 11.5, weight: .bold))
+                .foregroundColor(AC.brown)
+            if !first.isEmpty {
+                Text(first)
+                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    .foregroundColor(Color(hex: "#7a5b1c"))
                     .lineLimit(1)
-                Spacer(minLength: 4)
-                WaitTimeText(since: w.at, color: Color(hex: "#b08945"))
+                    .truncationMode(.middle)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 5).fill(Color.white.opacity(0.78)))
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color(hex: "#f0d48a").opacity(0.8), lineWidth: 1))
+                    .padding(.top, 5)
             }
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(w.actionLabel.isEmpty ? "确认操作" : w.actionLabel)
-                    .font(.system(size: 14, weight: .heavy))
-                    .foregroundColor(AC.brown)
-                if !first.isEmpty {
-                    Text(first)
-                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                        .foregroundColor(Color(hex: "#96682c"))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.white))
-                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color(hex: "#efdfb8"), lineWidth: 1.5))
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.top, 8)
-            if !descParts.isEmpty {
-                Text(descParts.joined(separator: " · "))
+            HStack(spacing: 4) {
+                Text("来自「\(w.sessionTitle)」·")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(AC.brown2)
-                    .lineLimit(2)
-                    .padding(.top, 4)
+                    .lineLimit(1)
+                WaitTimeText(since: w.at, color: AC.brown2)
+                    .fontWeight(.semibold)
+                Spacer(minLength: 0)
             }
-            HStack(spacing: 8) {
+            .padding(.top, 5)
+            HStack(spacing: 5) {
                 waitButton("拒绝", style: .deny, disabled: pending) { replyPermission(w, decision: "reject") }
                 waitButton("总是允许", style: .soft, disabled: pending) { replyPermission(w, decision: "always") }
                 waitButton("允许 ♡", style: .allow, disabled: pending) { replyPermission(w, decision: "once") }
             }
-            .padding(.top, 11)
+            .padding(.top, 8)
+            Button {
+                app.openWorkbench(page: .sessions, sessionId: w.sessionId)
+            } label: {
+                Text("查看上下文 →")
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundColor(Color(hex: "#4f8a5f"))
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 6)
         }
-        .padding(.horizontal, 13)
-        .padding(.top, 14)
-        .padding(.bottom, 12)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(cardBackground(
-            colors: [Color(hex: "#fff7d6"), Color(hex: "#ffefd8"), Color(hex: "#ffe8e2")],
-            outline: Color(hex: "#ecc56f"),
-            shadow: Color(hex: "#be9140")
-        ))
-        .overlay(alignment: .topLeading) {
-            tapeStrip.offset(x: 28, y: -8)
-        }
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(hex: "#fff3cf"))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color(hex: "#eccf83"), lineWidth: 1))
+        )
     }
 
     private func cardBackground(colors: [Color], outline: Color, shadow: Color) -> some View {
@@ -728,36 +649,26 @@ struct MenuPanelView: View {
     private enum WaitButtonStyleKind { case soft, allow, deny }
 
     private func waitButton(_ title: String, style: WaitButtonStyleKind, disabled: Bool, action: @escaping () -> Void) -> some View {
-        let colors: [Color]
         let fg: Color
-        let shadowColor: Color
+        let bg: Color
+        let border: Color
         switch style {
         case .allow:
-            colors = [Color(hex: "#86dcbb"), Color(hex: "#58c0a0")]
-            fg = .white
-            shadowColor = Color(hex: "#3a9577")
+            fg = Color(hex: "#3d7350"); bg = Color(hex: "#e9f4e6"); border = Color(hex: "#9ecfa6")
         case .deny:
-            colors = [Color(hex: "#f7efe1"), Color(hex: "#f7efe1")]
-            fg = Color(hex: "#a0856a")
-            shadowColor = Color(hex: "#e4d6c0")
+            fg = AC.brown2; bg = Color(hex: "#fffdf7"); border = Color(hex: "#d9ccb8")
         case .soft:
-            colors = [Color(hex: "#fbf3e4"), Color(hex: "#fbf3e4")]
-            fg = Color(hex: "#9a7f68")
-            shadowColor = Color(hex: "#e4d6c0")
+            fg = AC.brown; bg = Color(hex: "#fffdf7"); border = Color(hex: "#d9ccb8")
         }
         return Button(action: action) {
             Text(title)
-                .font(.system(size: 12, weight: .heavy))
+                .font(.system(size: 11.5, weight: .bold))
                 .foregroundColor(fg)
                 .lineLimit(1)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-                .background(
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom))
-                        .shadow(color: shadowColor, radius: 0, x: 0, y: style == .allow ? 4 : 3)
-                )
-                .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(Color.white, lineWidth: 2))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(bg))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(border, lineWidth: 1))
         }
         .buttonStyle(.plain)
         .disabled(disabled)
@@ -768,26 +679,17 @@ struct MenuPanelView: View {
         let pending = pendingKeys.contains(w.id)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
-                waitBadge("🍃 等你回答", question: true)
-                Text("提问")
-                    .font(.system(size: 10, weight: .heavy))
-                    .foregroundColor(Color(hex: "#3f7fa6"))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(Color.white.opacity(0.75)))
-                    .overlay(Capsule().strokeBorder(Color(hex: "#b9dff0"), lineWidth: 1.5))
-                Text(w.sessionTitle)
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundColor(AC.brown2)
-                    .lineLimit(1)
+                Text("等你回答 · 提问")
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundColor(AC.brown)
                 Spacer(minLength: 4)
-                WaitTimeText(since: w.at, color: Color(hex: "#5b94b8"))
+                WaitTimeText(since: w.at, color: AC.brown2)
             }
             Text(w.title.isEmpty ? "回答提问" : w.title)
-                .font(.system(size: 14, weight: .heavy))
+                .font(.system(size: 12.5, weight: .bold))
                 .foregroundColor(AC.brown)
                 .lineLimit(2)
-                .padding(.top, 8)
+                .padding(.top, 6)
             if w.fields.isEmpty {
                 plainTextField(itemId: w.id, fieldKey: "answer", placeholder: "输入你的回答…")
                     .padding(.top, 9)
@@ -801,18 +703,15 @@ struct MenuPanelView: View {
             }
             .padding(.top, 11)
         }
-        .padding(.horizontal, 13)
-        .padding(.top, 14)
-        .padding(.bottom, 12)
+        .padding(.horizontal, 10)
+        .padding(.top, 9)
+        .padding(.bottom, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(cardBackground(
-            colors: [Color(hex: "#e9f7ff"), Color(hex: "#eef5ff"), Color(hex: "#f6f0ff")],
-            outline: Color(hex: "#8fcbe8"),
-            shadow: Color(hex: "#5aa0c8")
-        ))
-        .overlay(alignment: .topLeading) {
-            blueTapeStrip.offset(x: 28, y: -8)
-        }
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(hex: "#e6f4fb"))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color(hex: "#a9d9ec"), lineWidth: 1))
+        )
     }
 
     private func draftKey(_ itemId: String, _ fieldKey: String, suffix: String = "") -> String {
@@ -825,7 +724,7 @@ struct MenuPanelView: View {
             VStack(alignment: .leading, spacing: 4) {
                 fieldLabel(f)
                 Text("需要在 OpenCode 里打开链接填写：\(f.url)")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(AC.brown2)
                     .padding(7)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -837,7 +736,7 @@ struct MenuPanelView: View {
                 fieldLabel(f)
                 if !f.detail.isEmpty {
                     Text(f.detail)
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(.system(size: 11.5, weight: .semibold))
                         .foregroundColor(AC.brown2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -897,12 +796,12 @@ struct MenuPanelView: View {
                         .padding(.top, 1)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(opt.label)
-                                .font(.system(size: 12, weight: .bold))
+                                .font(.system(size: 12.5, weight: .bold))
                                 .foregroundColor(selected ? AC.brown : AC.brown2)
                                 .multilineTextAlignment(.leading)
                             if !opt.detail.isEmpty {
                                 Text(opt.detail)
-                                    .font(.system(size: 10, weight: .semibold))
+                                    .font(.system(size: 11.5, weight: .semibold))
                                     .foregroundColor(AC.brown2)
                             }
                         }
@@ -939,7 +838,7 @@ struct MenuPanelView: View {
             }
         ))
         .textFieldStyle(.plain)
-        .font(.system(size: 12, weight: .semibold))
+        .font(.system(size: 12.5, weight: .semibold))
         .foregroundColor(AC.brown)
         .padding(.horizontal, 11)
         .padding(.vertical, 9)
@@ -951,74 +850,63 @@ struct MenuPanelView: View {
 
     private func noticeCard(_ n: CompletionNoticeItem) -> some View {
         let ok = n.kind == "success"
-        let title = ok ? "搞定啦 ✧ \(n.sessionTitle)" : "呜…出错了 · \(n.sessionTitle)"
+        let title = ok ? "搞定啦 · \(n.sessionTitle)" : "出错了 · \(n.sessionTitle)"
         var subParts: [String] = []
         if !ok && !n.detail.isEmpty { subParts.append(n.detail) }
         if n.steps > 0 { subParts.append("跑了 \(n.steps) 步") }
         if n.durationMs > 0 { subParts.append("用时 \(fmtDur(n.durationMs / 1000))") }
         if subParts.isEmpty { subParts.append("已完成") }
-        return HStack(spacing: 9) {
+        return HStack(spacing: 8) {
             Text(ok ? "✓" : "!")
-                .font(.system(size: 14, weight: .heavy))
+                .font(.system(size: 11.5, weight: .bold))
                 .foregroundColor(.white)
-                .frame(width: 30, height: 30)
-                .background(
-                    Circle().fill(
-                        LinearGradient(
-                            colors: ok ? [Color(hex: "#86dcb0"), Color(hex: "#56bd8e")] : [Color(hex: "#ffb09c"), Color(hex: "#ee8772")],
-                            startPoint: .top, endPoint: .bottom
-                        )
-                    )
-                )
-                .overlay(Circle().strokeBorder(Color.white, lineWidth: 2))
-            VStack(alignment: .leading, spacing: 1.5) {
+                .frame(width: 24, height: 24)
+                .background(Circle().fill(ok ? Color(hex: "#5aa36d") : Color(hex: "#d16a50")))
+            VStack(alignment: .leading, spacing: 2) {
                 Text(ok ? "完成通知" : "出错通知")
-                    .font(.system(size: 9, weight: .heavy))
-                    .foregroundColor(ok ? Color(hex: "#3d9a68") : Color(hex: "#c56a58"))
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundColor(ok ? Color(hex: "#3d7350") : Color(hex: "#b24f3b"))
                 Text(title)
-                    .font(.system(size: 12, weight: .heavy))
+                    .font(.system(size: 12.5, weight: .bold))
                     .foregroundColor(AC.brown)
                     .lineLimit(1)
                 HStack(spacing: 0) {
                     Text(subParts.joined(separator: " · ") + " · ")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 11.5, weight: .semibold))
                         .foregroundColor(AC.brown2)
                         .lineLimit(1)
                     RelativeTimeText(at: n.at)
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 11.5, weight: .semibold))
                         .foregroundColor(AC.brown2)
                 }
                 .lineLimit(1)
             }
             Spacer(minLength: 0)
-            Button { app.openOpenCode() } label: {
+            Button(action: { app.openOpenCode() }) {
                 Text("查看 ›")
-                    .font(.system(size: 10, weight: .heavy))
-                    .foregroundColor(Color(hex: "#6f8f6c"))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(Color.white))
-                    .overlay(Capsule().strokeBorder(Color(hex: "#d5e6d2"), lineWidth: 1.5))
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundColor(Color(hex: "#3d7350"))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color(hex: "#e9f4e6")))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(hex: "#9ecfa6"), lineWidth: 1))
             }
             .buttonStyle(.plain)
-            Button { app.dismissNotice(n.id) } label: {
-                Text("×")
-                    .font(.system(size: 14, weight: .bold))
+            Button(action: { app.dismissNotice(n.id) }) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
                     .foregroundColor(AC.brown3)
-                    .frame(width: 22, height: 22)
-                    .background(Circle().fill(Color.white.opacity(0.78)))
+                    .frame(width: 20, height: 20)
             }
             .buttonStyle(.plain)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(LinearGradient(colors: ok ? [Color(hex: "#ecfbf0"), Color(hex: "#f8fff4")] : [Color(hex: "#fff0ea"), Color(hex: "#fff8f4")], startPoint: .topLeading, endPoint: .bottomTrailing))
-                .shadow(color: Color(hex: ok ? "#6ebe82" : "#e68c78").opacity(0.25), radius: 0, x: 0, y: 4)
-                .shadow(color: Color(hex: ok ? "#6ebe82" : "#e68c78").opacity(0.14), radius: 8, x: 0, y: 8)
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.white, lineWidth: 2.5))
-                .overlay(RoundedRectangle(cornerRadius: 19.5, style: .continuous).strokeBorder(Color(hex: ok ? "#9ed9a8" : "#f2a798"), lineWidth: 2).padding(-2))
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(ok ? Color(hex: "#eef8ec") : Color(hex: "#fff1ec"))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ok ? Color(hex: "#9ecfa6") : Color(hex: "#f2b7a4"), lineWidth: 1))
         )
     }
 
@@ -1026,7 +914,7 @@ struct MenuPanelView: View {
         let palette = skinPalette(heroSkin)
         return VStack(spacing: 0) {
             Text("小憩中")
-                .font(.system(size: 10, weight: .heavy))
+                .font(.system(size: 11.5, weight: .heavy))
                 .foregroundColor(Color(hex: "#3d8a63"))
                 .padding(.horizontal, 10)
                 .padding(.vertical, 2)
@@ -1062,7 +950,7 @@ struct MenuPanelView: View {
                 .shadow(color: AC.brown2.opacity(0.18), radius: 0, x: 0, y: 4)
 
                 Text("z z z")
-                    .font(.system(size: 12, weight: .heavy))
+                    .font(.system(size: 12.5, weight: .heavy))
                     .tracking(2)
                     .foregroundColor(Color(hex: "#6a9c7c"))
                     .offset(x: 18, y: -10)
@@ -1073,7 +961,7 @@ struct MenuPanelView: View {
                 .font(.system(size: 13.5, weight: .heavy))
                 .foregroundColor(AC.brown)
             Text("开始新对话就会醒来哦 ♡\n每个对话的进度会实时出现在这里")
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: 11.5, weight: .semibold))
                 .foregroundColor(AC.brown2)
                 .multilineTextAlignment(.center)
                 .lineSpacing(3)
@@ -1096,7 +984,7 @@ struct MenuPanelView: View {
         let err = st?.error ?? "连接失败"
         return VStack(spacing: 0) {
             Text("连不上啦")
-                .font(.system(size: 10, weight: .heavy))
+                .font(.system(size: 11.5, weight: .heavy))
                 .foregroundColor(Color(hex: "#b25a48"))
                 .padding(.horizontal, 10)
                 .padding(.vertical, 2)
@@ -1114,7 +1002,7 @@ struct MenuPanelView: View {
                 .font(.system(size: 13.5, weight: .heavy))
                 .foregroundColor(AC.brown)
             Text("\(err)\n看看 Mac mini 上的 OpenCode 开着没，或者去设置里检查一下地址～")
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: 11.5, weight: .semibold))
                 .foregroundColor(AC.brown2)
                 .multilineTextAlignment(.center)
                 .lineSpacing(3)
@@ -1281,80 +1169,36 @@ private struct SessionCardView: View {
     @State private var hovering = false
 
     var body: some View {
-        let skin = skinPalette(session.skinId)
-        let waiting = session.status == "waiting"
         let statusColor = statusPalette(session.status)
         Button(action: onOpen) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 7) {
-                    ZStack {
-                        Circle().fill(skin.bg)
-                        if let img = app.avatarImage(for: session.skinId) {
-                            Image(nsImage: img)
-                                .resizable()
-                                .interpolation(.high)
-                                .scaledToFill()
-                                .frame(width: 27, height: 27)
-                                .scaleEffect(1.24, anchor: UnitPoint(x: 0.48, y: 0.74))
-                                .frame(width: 27, height: 27)
-                                .clipped()
-                        }
-                    }
-                    .frame(width: 27, height: 27)
-                    .clipShape(Circle())
-                    .overlay(Circle().strokeBorder(Color.white, lineWidth: 2))
-                    .overlay(Circle().strokeBorder(AC.brown2.opacity(0.14), lineWidth: 1).padding(-1))
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Circle().fill(statusColor.fg).frame(width: 6, height: 6)
                     Text(session.title)
-                        .font(.system(size: 13, weight: .heavy))
+                        .font(.system(size: 11.5, weight: .bold))
                         .foregroundColor(AC.brown)
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     RunningTimeText(since: session.startedAt)
-                    Color.clear.frame(width: 20, height: 20)
+                    Color.clear.frame(width: 16, height: 16)
                 }
-                HStack(spacing: 6) {
-                    Text(session.statusLabel)
-                        .font(.system(size: 9.5, weight: .heavy))
-                        .foregroundColor(statusColor.fg)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(statusColor.bg))
-                    Text([session.model, session.agent].filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundColor(AC.brown3)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                }
-                .padding(.top, 5)
-                .padding(.leading, 34)
-                DashedDivider(color: Color(hex: "#f1e6d3"))
-                    .padding(.top, 8)
-                VStack(alignment: .leading, spacing: 5) {
-                    ForEach(session.steps) { step in
-                        stepRow(step)
+                HStack(spacing: 4) {
+                    ForEach(session.steps.suffix(3)) { step in
+                        stepChip(step)
                     }
+                    Spacer(minLength: 62)
                 }
-                .padding(.top, 8)
             }
-            .padding(.leading, 15)
-            .padding(.trailing, 12)
-            .padding(.vertical, 11)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.white)
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(skin.grad)
-                        .frame(width: 5)
-                        .padding(.leading, 3)
-                        .padding(.vertical, 11)
-                }
-                .shadow(color: AC.brown2.opacity(0.12), radius: 0, x: 0, y: 4)
-                .shadow(color: AC.brown2.opacity(0.08), radius: 6, x: 0, y: 6)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(waiting ? Color(hex: "#ecc56f") : AC.brown2.opacity(0.18), lineWidth: 1.5)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color(hex: "#fffdf7"))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(AC.brown2.opacity(0.18), lineWidth: 1)
+                    )
             )
             .contentShape(Rectangle())
         }
@@ -1362,86 +1206,46 @@ private struct SessionCardView: View {
         .overlay(alignment: .topTrailing) {
             Button(action: onInterrupt) {
                 Image(systemName: "xmark")
-                    .font(.system(size: 8, weight: .black))
+                    .font(.system(size: 11.5, weight: .bold))
                     .foregroundColor(Color(hex: "#c25a4c"))
-                    .frame(width: 20, height: 20)
+                    .frame(width: 18, height: 18)
                     .background(Circle().fill(Color(hex: "#ffe3dc")))
             }
             .buttonStyle(.plain)
             .disabled(pending)
             .opacity(hovering ? 1 : 0)
-            .padding(.top, 10)
-            .padding(.trailing, 10)
+            .padding(.top, 8)
+            .padding(.trailing, 8)
             .help("中断这个对话")
         }
         .overlay(alignment: .bottomTrailing) {
             Button(action: onIdea) {
-                Text("查看思路 ›")
-                    .font(.system(size: 10, weight: .bold))
+                Text("查看思路 →")
+                    .font(.system(size: 11.5, weight: .bold))
                     .foregroundColor(Color(hex: "#4f8a5f"))
-                    .padding(.horizontal, 7)
+                    .padding(.horizontal, 4)
                     .padding(.vertical, 2)
-                    .background(Capsule().fill(Color(hex: "#eef7ec")))
-                    .overlay(Capsule().strokeBorder(Color(hex: "#cfe6d0"), lineWidth: 1))
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.trailing, 12)
-            .padding(.bottom, 8)
+            .padding(.trailing, 8)
+            .padding(.bottom, 5)
             .help("在工作台查看这个会话的执行思路")
         }
         .onHover { hovering = $0 }
     }
 
-    private func stepRow(_ step: SessionStepInfo) -> some View {
-        let visual = stepVisual(step)
+    private func stepChip(_ step: SessionStepInfo) -> some View {
         let active = step.state == "active"
-        let sc = Color(hex: step.colorHex)
-        return HStack(spacing: 6) {
-            Text(visual.emoji)
-                .font(.system(size: 10.5))
-                .frame(width: 22, height: 22)
-                .background(Circle().fill(visual.tint))
-                .overlay(Circle().strokeBorder(Color.white, lineWidth: 1.5))
-                .overlay(Circle().strokeBorder(active ? sc : AC.brown2.opacity(0.08), lineWidth: active ? 1.5 : 1).padding(active ? -1 : -0.5))
-                .opacity(step.state == "done" ? 0.75 : 1)
-            HStack(spacing: 3) {
-                if !step.label.isEmpty {
-                    Text(step.label)
-                        .font(.system(size: 11.5, weight: .heavy))
-                        .foregroundColor(active ? AC.brown : Color(hex: "#a48e78"))
-                }
-                if !step.detail.isEmpty {
-                    if step.mono {
-                        Text(step.detail)
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .foregroundColor(active ? Color(hex: "#8a6a3c") : Color(hex: "#9a846c"))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(active ? Color.white : Color(hex: "#faf3e6")))
-                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(active ? Color(hex: "#f0e1c4") : Color.clear, lineWidth: 1))
-                    } else {
-                        Text(step.detail)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundColor(active ? AC.brown : Color(hex: "#b6a28b"))
-                            .lineLimit(1)
-                    }
-                }
-            }
-            Spacer(minLength: 0)
-            if active {
-                Text("✦")
-                    .font(.system(size: 8))
-                    .foregroundColor(sc)
-            }
-        }
-        .padding(.horizontal, active ? 5 : 0)
-        .padding(.vertical, active ? 2 : 0)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(active ? AnyShapeStyle(LinearGradient(colors: [Color(hex: "#7ac97f").opacity(0.2), Color.white.opacity(0)], startPoint: .leading, endPoint: .trailing)) : AnyShapeStyle(Color.clear))
-        )
+        let color: Color = step.failed ? Color(hex: "#b24f3b") : (active ? Color(hex: "#2c7fa3") : Color(hex: "#5d728a"))
+        let bg: Color = step.failed ? Color(hex: "#ffe6dc") : (active ? Color(hex: "#e3f4fb") : Color(hex: "#eef3f8"))
+        return Text(step.label.isEmpty ? step.name : step.label)
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundColor(color)
+            .lineLimit(1)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(bg))
     }
 }
 
