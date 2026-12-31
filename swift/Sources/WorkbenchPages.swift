@@ -263,7 +263,7 @@ struct TodayPageView: View {
                     summaryCard(todayReports: todayReports, doneToday: doneToday)
                     petNowCard(todayReports: todayReports)
                 }
-                .frame(width: 348)
+                .frame(width: 300)
             }
         }
     }
