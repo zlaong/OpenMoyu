@@ -52,8 +52,13 @@ final class WorkbenchWebController: NSObject, WKNavigationDelegate, WKUIDelegate
     private let messageProxy: WeakMessageHandler
     private var ready = false
     private var pendingPush: DispatchWorkItem?
-    private var lastKey = ""
+    private var ackedKey = ""
     private var lastPushAt: Double = 0
+    private var sending = false
+    private var pendingForce = false
+    private var pushFailures = 0
+    private var stateSeq = 0
+    private var recoveryAttempts = 0
     private var occlusionObserver: NSObjectProtocol?
 
     init(app: PetController) {
@@ -96,23 +101,52 @@ final class WorkbenchWebController: NSObject, WKNavigationDelegate, WKUIDelegate
             occlusionObserver = nil
         }
         webView.navigationDelegate = nil
+        webView.uiDelegate = nil
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "om")
         webView.stopLoading()
         ready = false
+        sending = false
+        pendingForce = false
+        pushFailures = 0
+        ackedKey = ""
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         ready = true
-        lastKey = ""
+        ackedKey = ""
+        sending = false
+        pendingForce = false
+        pushFailures = 0
+        recoveryAttempts = 0
         pushState(force: true)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        ready = false
+        scheduleRecovery()
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        scheduleRecovery()
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        scheduleRecovery()
+    }
+
+    private func scheduleRecovery() {
         ready = false
+        sending = false
+        pendingForce = false
+        pushFailures = 0
+        pendingPush?.cancel()
+        pendingPush = nil
+        ackedKey = ""
+        guard recoveryAttempts < 3 else { return }
+        recoveryAttempts += 1
+        let attempt = recoveryAttempts
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35 * Double(attempt)) { [weak self] in
+            self?.loadPage()
+        }
     }
 
     private var isVisible: Bool {
@@ -123,8 +157,9 @@ final class WorkbenchWebController: NSObject, WKNavigationDelegate, WKUIDelegate
     func schedulePush() {
         guard ready, let app else { return }
         guard app.testingWorkbenchPushBypass || isVisible else { return }
+        if sending { return }
         let key = app.workbenchPayloadKey()
-        if key == lastKey { return }
+        if key == ackedKey { return }
         pendingPush?.cancel()
         let item = DispatchWorkItem { [weak self] in
             Task { @MainActor in self?.pushState(force: false) }
@@ -135,18 +170,62 @@ final class WorkbenchWebController: NSObject, WKNavigationDelegate, WKUIDelegate
     }
 
     private func pushIfVisible(force: Bool) {
-        if isVisible { pushState(force: force || lastKey.isEmpty) }
+        if isVisible { pushState(force: force || ackedKey.isEmpty) }
     }
 
     func pushState(force: Bool = false) {
         guard ready, let app else { return }
         guard force || isVisible else { return }
+        if sending {
+            pendingPush?.cancel()
+            if force { pendingForce = true }
+            return
+        }
         let key = app.workbenchPayloadKey()
-        if !force && key == lastKey { return }
-        lastKey = key
-        lastPushAt = nowSec()
+        if !force && key == ackedKey { return }
         guard let json = app.workbenchPayloadJSON() else { return }
-        webView.evaluateJavaScript("window.__omApply && window.__omApply(\(json));") { _, _ in }
+        sending = true
+        lastPushAt = nowSec()
+        stateSeq += 1
+        let seq = stateSeq
+        let script = "window.__omApply ? window.__omApply(\(json), \(seq)) : false;"
+        webView.evaluateJavaScript(script) { [weak self] result, error in
+            guard let self else { return }
+            let ok: Bool
+            if let error {
+                ok = false
+                _ = error
+            } else if let n = result as? NSNumber {
+                ok = n.boolValue
+            } else if let b = result as? Bool {
+                ok = b
+            } else {
+                ok = false
+            }
+            self.sending = false
+            if ok && seq == self.stateSeq {
+                self.pushFailures = 0
+                self.ackedKey = key
+                self.pendingPush?.cancel()
+                if self.pendingForce {
+                    self.pendingForce = false
+                    self.pushState(force: true)
+                } else {
+                    let latest = self.app?.workbenchPayloadKey() ?? ""
+                    if latest != self.ackedKey { self.schedulePush() }
+                }
+            } else if !ok {
+                // 没拿到页面确认：保留旧 ackedKey，稍后用最新状态重试
+                self.pushFailures += 1
+                self.pendingPush?.cancel()
+                let item = DispatchWorkItem { [weak self] in
+                    Task { @MainActor in self?.pushState(force: true) }
+                }
+                self.pendingPush = item
+                let delay = min(3.0, 0.6 * Double(self.pushFailures))
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+            }
+        }
     }
 
     func navigate(to page: String, sessionId: String?) {
@@ -179,13 +258,7 @@ final class WorkbenchWebController: NSObject, WKNavigationDelegate, WKUIDelegate
         case "showMenuPanel":
             app.showMenuPanel()
         case "showPetMenu":
-            let anchor: NSPoint
-            if let f = app.petWindow?.frame {
-                anchor = NSPoint(x: f.maxX - 24, y: f.midY + 40)
-            } else {
-                anchor = NSPoint(x: 500, y: 500)
-            }
-            app.showPetMenu(kind: "main", near: anchor)
+            app.showPetMenuFromWorkbench()
         case "openOpenCode":
             app.openOpenCode()
         case "copyReview":
@@ -205,6 +278,12 @@ final class WorkbenchWebController: NSObject, WKNavigationDelegate, WKUIDelegate
             if let key = body["key"] as? String, let enabled = body["enabled"] as? Bool { app.setSayEvent(key, enabled) }
         case "selectSkin":
             if let skin = body["skin"] as? String { app.selectSkin(skin) }
+        case "pageChanged":
+            if let p = body["page"] as? String, let wp = WorkbenchPage(rawValue: p) { app.workbench.page = wp }
+            return
+        case "sessionSelected":
+            if let sid = body["session"] as? String { app.workbench.selectedSessionId = sid.isEmpty ? nil : sid }
+            return
         case "setSetting":
             if let key = body["key"] as? String { handleSetting(key, body["value"]) }
         case "callSetting":
@@ -233,7 +312,7 @@ final class WorkbenchWebController: NSObject, WKNavigationDelegate, WKUIDelegate
         case "sayPriceInput": if let d = value as? Double { app.setSayPrices(input: d, output: app.config.sayPriceOutput, cache: app.config.sayPriceCache) }
         case "sayPriceOutput": if let d = value as? Double { app.setSayPrices(input: app.config.sayPriceInput, output: d, cache: app.config.sayPriceCache) }
         case "sayPriceCache": if let d = value as? Double { app.setSayPrices(input: app.config.sayPriceInput, output: app.config.sayPriceOutput, cache: d) }
-        case "tokenHubUrl": if let s = value as? String { app.config.tokenHubUrl = s.trimmingCharacters(in: .whitespacesAndNewlines); app.saveConfig(); app.updateSettingsSnapshot() }
+        case "tokenHubUrl": if let s = value as? String { app.setTokenHubURL(s) }
         case "idleSleep": if let n = value as? Int { app.setIdleSleepMinutes(n) }
         case "scale": if let d = value as? Double { app.setScale(d) }
         case "bubbleOpacity": if let d = value as? Double { app.setBubbleOpacity(d) }

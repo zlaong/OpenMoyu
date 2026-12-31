@@ -838,7 +838,9 @@
     $$('.page').forEach(function (p) { p.classList.toggle('active', p.id === 'page-' + name); });
     var main = $('#main');
     if (main) main.scrollTop = 0;
+    window.__omActivePage = name;
     if (window.__omState && window.__omRenderPage) window.__omRenderPage(name);
+    if (window.__omDidInit) omPost('pageChanged', { page: name });
   }
   $('#nav').addEventListener('click', function (e) {
     var btn = e.target.closest('.nav-item');
@@ -1102,6 +1104,7 @@
     currentSession = id;
     renderSessionList();
     renderSessionDetail();
+    if (window.__omDidInit) omPost('sessionSelected', { session: id });
   }
 
   $('#sessionList').addEventListener('click', function (e) {
@@ -1422,76 +1425,144 @@
   function omRenderSettings(state) {
     var root = $('#settingsRoot');
     if (!root) return;
-    var st = state.settings || {};
-    var pct = function (v) { return Math.round((v || 0) * 100) + '%'; };
-    var cost = '¥' + (st.todayCost || 0).toFixed(2);
-    var inputT = omTokens(st.todayInputTokens || 0);
-    var outputT = omTokens(st.todayOutputTokens || 0);
-    var sleepOpts = [0, 1, 3, 5, 10, 15, 30];
-    omConnMode = st.connectionMode === 'custom' ? 'custom' : 'local';
-    var sleepBtns = sleepOpts.map(function (m) {
-      var on = st.idleSleepMinutes === m;
-      return '<button class="btn small' + (on ? ' primary' : '') + '" data-idle="' + m + '">' + (m === 0 ? '关闭' : m + ' 分钟') + '</button>';
-    }).join(' ');
-    var sw = function (key, on) { return '<button class="switch' + (on ? ' on' : '') + '" data-setting="' + key + '"></button>'; };
-    root.innerHTML =
-      '<div class="page-head"><h1 class="page-title"><span class="leaf"></span>设置</h1><p class="page-sub">原来的全部设置项都搬到这里，常用调整收在一屏里</p></div>' +
-      '<div class="settings-grid"><div class="col-stack">' +
-        '<div class="card"><div class="card-head"><div class="card-title">常规</div></div>' +
-          '<div class="set-row"><span>窗口置顶</span>' + sw('alwaysOnTop', !!st.alwaysOnTop) + '</div>' +
-          '<div class="set-row"><span>开机自动启动</span>' + sw('login', !!st.loginAtStartup) + '</div>' +
-          '<div class="set-row"><span>桌宠说话 Token 花费（今日）</span><span class="val">' + cost + '</span></div>' +
-          '<div class="set-row"><span>立即刷新状态</span><button class="btn small" data-call="refresh">刷新</button></div>' +
-          (st.tokenHubUrl ? '<div class="set-row"><span>Token Hub 看板</span><button class="btn small" data-call="openTokenHub">打开看板</button></div>' : '') +
-          '<div class="set-row"><span>桌宠显示</span><button class="btn small" data-call="togglePet">' + (st.petVisible ? '隐藏桌宠' : '显示桌宠') + '</button></div>' +
-          '<div class="set-row"><span>退出 OpenMoyu</span><button class="btn small" data-call="quit">退出</button></div>' +
-        '</div>' +
-        '<div class="card"><div class="card-head"><div class="card-title">桌宠模型</div><span class="badge' + (st.sayEnabled ? '' : ' gray') + '">' + (st.sayEnabled ? '已开启' : '已关闭') + '</span></div>' +
-          '<div class="set-row"><span>桌宠说话</span>' + sw('sayEnabled', !!st.sayEnabled) + '</div>' +
-          '<div class="set-row"><span>服务地址</span><input class="set-input" data-text="sayBaseUrl" value="' + esc(st.sayBaseUrl || '') + '"></div>' +
-          '<div class="set-row"><span>模型</span><input class="set-input" data-text="sayModel" value="' + esc(st.sayModel || '') + '"></div>' +
-          '<div class="set-row"><span>密钥</span><input class="set-input" type="password" data-say-key placeholder="留空不修改"></div>' +
-          '<div class="set-row"><span>今日 Token 输入 / 输出</span><span class="val">' + inputT + ' / ' + outputT + '</span></div>' +
-          '<div class="set-row"><span>单价（元/百万 token）</span><div style="display:flex;gap:4px">' +
-            '<input class="set-input" style="width:56px" type="number" step="0.1" data-price="sayPriceInput" value="' + (st.sayPriceInput || 0) + '">' +
-            '<input class="set-input" style="width:56px" type="number" step="0.1" data-price="sayPriceOutput" value="' + (st.sayPriceOutput || 0) + '">' +
-            '<input class="set-input" style="width:56px" type="number" step="0.01" data-price="sayPriceCache" value="' + (st.sayPriceCache || 0) + '">' +
-          '</div></div>' +
-          '<div class="set-row"><span>测试一下</span><button class="btn small" data-call="testSay">测试说话</button></div>' +
-        '</div>' +
-        '<div class="card"><div class="card-head"><div class="card-title">关于</div></div>' +
-          '<div class="set-row"><span>版本</span><span class="val">v0.2.0</span></div>' +
-          '<div class="set-row"><span>许可</span><span class="val">代码 MIT · 素材非商业</span></div>' +
-        '</div>' +
-      '</div><div class="col-stack">' +
-        '<div class="card"><div class="card-head"><div class="card-title">桌宠界面</div></div>' +
-          '<div class="set-row"><span>宠物大小</span><div style="display:flex;align-items:center;gap:8px"><input type="range" class="wb-range" min="60" max="180" step="5" value="' + Math.round((st.scale || 1) * 100) + '" data-range="scale"><span class="val" data-range-val="scale">' + Math.round((st.scale || 1) * 100) + '%</span></div></div>' +
-          '<div class="set-row"><span>气泡透明度</span><div style="display:flex;align-items:center;gap:8px"><input type="range" class="wb-range" min="30" max="100" step="5" value="' + Math.round((st.bubbleOpacity || 1) * 100) + '" data-range="bubbleOpacity"><span class="val" data-range-val="bubbleOpacity">' + pct(st.bubbleOpacity || 1) + '</span></div></div>' +
-          '<div class="set-row"><span>轮廓光晕</span>' + sw('glowEnabled', !!st.glowEnabled) + '</div>' +
-          '<div class="set-row"><span>光晕强度</span><div style="display:flex;align-items:center;gap:8px"><input type="range" class="wb-range" min="0" max="100" step="5" value="' + Math.round((st.glowIntensity || 0) * 100) + '" data-range="glowIntensity"><span class="val" data-range-val="glowIntensity">' + Math.round((st.glowIntensity || 0) * 100) + '%</span></div></div>' +
-          '<div class="set-row"><span>光晕范围</span><div style="display:flex;align-items:center;gap:8px"><input type="range" class="wb-range" min="0" max="20" step="1" value="' + Math.round(st.glowRadius || 0) + '" data-range="glowRadius"><span class="val" data-range-val="glowRadius">' + Math.round(st.glowRadius || 0) + '</span></div></div>' +
-          '<div class="set-row"><span>低帧率动画（省电）</span>' + sw('lowFrameRate', !!st.lowFrameRate) + '</div>' +
-          '<div class="set-row"><span>简化脚底阴影</span>' + sw('simpleShadow', !!st.simpleShadow) + '</div>' +
-          '<div class="set-row"><span>空闲休眠</span><div style="display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end">' + sleepBtns + '</div></div>' +
-          '<div class="set-row"><span>桌宠位置回到默认</span><button class="btn small" data-call="resetPosition">回到默认</button></div>' +
-        '</div>' +
-        '<div class="card"><div class="card-head"><div class="card-title">OpenCode 服务</div><span class="status-ok"><i></i>' + (state.connected ? '已连接' : '未连接') + '</span></div>' +
-          '<div class="set-row"><span>连接方式</span><div style="display:flex;gap:4px"><button class="btn small' + (omConnMode === 'local' ? ' primary' : '') + '" data-conn-mode="local">本地自动检测</button><button class="btn small' + (omConnMode === 'custom' ? ' primary' : '') + '" data-conn-mode="custom">自定义远程</button></div></div>' +
-          '<div class="set-row"><span>服务地址</span><span class="val">' + esc(omConnMode === 'custom' ? (st.opencodeUrl || '未填写') : (st.localUrl || (st.localAvailable ? '本机服务' : '未检测到本机服务'))) + '</span></div>' +
-          '<div id="connCustomBox" style="display:' + (omConnMode === 'custom' ? '' : 'none') + '">' +
-            '<div class="set-row"><span>远程地址</span><input class="set-input" data-conn-url placeholder="http://IP:端口" value="' + esc(st.opencodeUrl || '') + '"></div>' +
-            '<div class="set-row"><span>密码</span><input class="set-input" type="password" data-conn-pwd placeholder="留空不修改"></div>' +
-            '<div class="set-row"><span>保存连接</span><button class="btn small" data-save-conn>保存并应用</button></div>' +
+    if (!window.__omSettingsBuilt) {
+      omConnMode = (state.settings && state.settings.connectionMode === 'custom') ? 'custom' : 'local';
+      var sleepOpts = [0, 1, 3, 5, 10, 15, 30];
+      var sleepBtns = sleepOpts.map(function (m) {
+        return '<button class="btn small" data-idle="' + m + '">' + (m === 0 ? '关闭' : m + ' 分钟') + '</button>';
+      }).join(' ');
+      root.innerHTML =
+        '<div class="page-head"><h1 class="page-title"><span class="leaf"></span>设置</h1><p class="page-sub">原来的全部设置项都搬到这里，常用调整收在一屏里</p></div>' +
+        '<div class="settings-grid"><div class="col-stack">' +
+          '<div class="card"><div class="card-head"><div class="card-title">常规</div></div>' +
+            '<div class="set-row"><span>窗口置顶</span><button class="switch" data-setting="alwaysOnTop"></button></div>' +
+            '<div class="set-row"><span>开机自动启动</span><button class="switch" data-setting="login"></button></div>' +
+            '<div class="set-row"><span>桌宠说话 Token 花费（今日）</span><span class="val" id="setTodayCost">¥0.00</span></div>' +
+            '<div class="set-row"><span>立即刷新状态</span><button class="btn small" data-call="refresh">刷新</button></div>' +
+            '<div class="set-row" id="rowTokenHub" style="display:none"><span>Token Hub 看板</span><button class="btn small" data-call="openTokenHub">打开看板</button></div>' +
+            '<div class="set-row"><span>桌宠显示</span><button class="btn small" id="setPetToggle" data-call="togglePet">隐藏桌宠</button></div>' +
+            '<div class="set-row"><span>退出 OpenMoyu</span><button class="btn small" data-call="quit">退出</button></div>' +
           '</div>' +
-          '<div class="set-row"><span>当前活跃模型</span><span class="val">' + esc(st.activeModelSummary || '没有活跃对话') + '</span></div>' +
-          '<div class="set-row"><span>测试连接</span><button class="btn small" data-call="testConnection">测试连接</button></div>' +
-        '</div>' +
-        '<div class="card"><div class="card-head"><div class="card-title">数据与隐私</div></div>' +
-          '<div class="set-row"><span>播报记录保留</span><span class="val">30 天</span></div>' +
-          '<div class="set-row"><span>数据存放</span><span class="val">仅本机</span></div>' +
-          '<div class="set-row"><span>清空全部播报记录</span><button class="btn small" data-clear-journal>清空</button></div>' +
-        '</div>' +
-      '</div></div>';
+          '<div class="card"><div class="card-head"><div class="card-title">桌宠模型</div><span class="badge" id="setSayBadge">已开启</span></div>' +
+            '<div class="set-row"><span>桌宠说话</span><button class="switch" data-setting="sayEnabled"></button></div>' +
+            '<div class="set-row"><span>服务地址</span><input class="set-input" data-text="sayBaseUrl" value=""></div>' +
+            '<div class="set-row"><span>模型</span><input class="set-input" data-text="sayModel" value=""></div>' +
+            '<div class="set-row"><span>密钥</span><input class="set-input" type="password" data-say-key placeholder="留空不修改"></div>' +
+            '<div class="set-row"><span>今日 Token 输入 / 输出</span><span class="val" id="setTokenInOut">0 / 0</span></div>' +
+            '<div class="set-row"><span>单价（元/百万 token）</span><div style="display:flex;gap:4px">' +
+              '<input class="set-input" style="width:56px" type="number" step="0.1" data-price="sayPriceInput" value="0">' +
+              '<input class="set-input" style="width:56px" type="number" step="0.1" data-price="sayPriceOutput" value="0">' +
+              '<input class="set-input" style="width:56px" type="number" step="0.01" data-price="sayPriceCache" value="0">' +
+            '</div></div>' +
+            '<div class="set-row"><span>测试一下</span><button class="btn small" data-call="testSay">测试说话</button></div>' +
+          '</div>' +
+          '<div class="card"><div class="card-head"><div class="card-title">关于</div></div>' +
+            '<div class="set-row"><span>版本</span><span class="val">v0.2.0</span></div>' +
+            '<div class="set-row"><span>许可</span><span class="val">代码 MIT · 素材非商业</span></div>' +
+          '</div>' +
+        '</div><div class="col-stack">' +
+          '<div class="card"><div class="card-head"><div class="card-title">桌宠界面</div></div>' +
+            '<div class="set-row"><span>宠物大小</span><div style="display:flex;align-items:center;gap:8px"><input type="range" class="wb-range" min="60" max="180" step="5" value="100" data-range="scale"><span class="val" data-range-val="scale">100%</span></div></div>' +
+            '<div class="set-row"><span>气泡透明度</span><div style="display:flex;align-items:center;gap:8px"><input type="range" class="wb-range" min="30" max="100" step="5" value="100" data-range="bubbleOpacity"><span class="val" data-range-val="bubbleOpacity">100%</span></div></div>' +
+            '<div class="set-row"><span>轮廓光晕</span><button class="switch" data-setting="glowEnabled"></button></div>' +
+            '<div class="set-row"><span>光晕强度</span><div style="display:flex;align-items:center;gap:8px"><input type="range" class="wb-range" min="0" max="100" step="5" value="0" data-range="glowIntensity"><span class="val" data-range-val="glowIntensity">0%</span></div></div>' +
+            '<div class="set-row"><span>光晕范围</span><div style="display:flex;align-items:center;gap:8px"><input type="range" class="wb-range" min="0" max="20" step="1" value="0" data-range="glowRadius"><span class="val" data-range-val="glowRadius">0</span></div></div>' +
+            '<div class="set-row"><span>低帧率动画（省电）</span><button class="switch" data-setting="lowFrameRate"></button></div>' +
+            '<div class="set-row"><span>简化脚底阴影</span><button class="switch" data-setting="simpleShadow"></button></div>' +
+            '<div class="set-row"><span>空闲休眠</span><div style="display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end" id="setSleepRow">' + sleepBtns + '</div></div>' +
+            '<div class="set-row"><span>桌宠位置回到默认</span><button class="btn small" data-call="resetPosition">回到默认</button></div>' +
+          '</div>' +
+          '<div class="card"><div class="card-head"><div class="card-title">OpenCode 服务</div><span class="status-ok" id="setConnStatus"><i></i><span>未连接</span></span></div>' +
+            '<div class="set-row"><span>连接方式</span><div style="display:flex;gap:4px"><button class="btn small" data-conn-mode="local">本地自动检测</button><button class="btn small" data-conn-mode="custom">自定义远程</button></div></div>' +
+            '<div class="set-row"><span>服务地址</span><span class="val" id="setConnAddr">—</span></div>' +
+            '<div id="connCustomBox" style="display:none">' +
+              '<div class="set-row"><span>远程地址</span><input class="set-input" data-conn-url placeholder="http://IP:端口" value=""></div>' +
+              '<div class="set-row"><span>密码</span><input class="set-input" type="password" data-conn-pwd placeholder="留空不修改"></div>' +
+              '<div class="set-row"><span>保存连接</span><button class="btn small" data-save-conn>保存并应用</button></div>' +
+            '</div>' +
+            '<div class="set-row"><span>当前活跃模型</span><span class="val" id="setActiveModels">没有活跃对话</span></div>' +
+            '<div class="set-row"><span>测试连接</span><button class="btn small" data-call="testConnection">测试连接</button></div>' +
+          '</div>' +
+          '<div class="card"><div class="card-head"><div class="card-title">数据与隐私</div></div>' +
+            '<div class="set-row"><span>播报记录保留</span><span class="val">30 天</span></div>' +
+            '<div class="set-row"><span>数据存放</span><span class="val">仅本机</span></div>' +
+            '<div class="set-row"><span>清空全部播报记录</span><button class="btn small" data-clear-journal>清空</button></div>' +
+          '</div>' +
+        '</div></div>';
+      window.__omSettingsBuilt = true;
+    }
+    var st = state.settings || {};
+    var setText = function (id, text) { var el = document.getElementById(id); if (el && el.textContent !== text) el.textContent = text; };
+    setText('setTodayCost', '¥' + (st.todayCost || 0).toFixed(2));
+    setText('setTokenInOut', omTokens(st.todayInputTokens || 0) + ' / ' + omTokens(st.todayOutputTokens || 0));
+    setText('setActiveModels', st.activeModelSummary || '没有活跃对话');
+    var badge = $('#setSayBadge');
+    if (badge) { badge.textContent = st.sayEnabled ? '已开启' : '已关闭'; badge.className = 'badge' + (st.sayEnabled ? '' : ' gray'); }
+    var rowHub = $('#rowTokenHub');
+    if (rowHub) rowHub.style.display = (st.tokenHubUrl || '').trim() ? '' : 'none';
+    var petBtn = $('#setPetToggle');
+    if (petBtn) petBtn.textContent = st.petVisible ? '隐藏桌宠' : '显示桌宠';
+    // 开关
+    $$('#settingsRoot [data-setting]').forEach(function (b) {
+      var key = b.dataset.setting;
+      var val = false;
+      if (key === 'alwaysOnTop') val = !!st.alwaysOnTop;
+      else if (key === 'login') val = !!st.loginAtStartup;
+      else if (key === 'sayEnabled') val = !!st.sayEnabled;
+      else if (key === 'glowEnabled') val = !!st.glowEnabled;
+      else if (key === 'lowFrameRate') val = !!st.lowFrameRate;
+      else if (key === 'simpleShadow') val = !!st.simpleShadow;
+      if (b.classList.contains('on') !== val) b.classList.toggle('on', val);
+    });
+    // 文本输入：不打断正在编辑的输入框
+    $$('#settingsRoot [data-text]').forEach(function (el) {
+      var key = el.dataset.text;
+      var v = key === 'sayBaseUrl' ? (st.sayBaseUrl || '') : (key === 'sayModel' ? (st.sayModel || '') : '');
+      if (el !== document.activeElement && el.value !== v) el.value = v;
+    });
+    var keyEl = $('#settingsRoot [data-say-key]');
+    if (keyEl && keyEl !== document.activeElement && keyEl.value) keyEl.value = '';
+    // 数字单价
+    $$('#settingsRoot [data-price]').forEach(function (el) {
+      if (el === document.activeElement) return;
+      var key = el.dataset.price;
+      var v = key === 'sayPriceInput' ? st.sayPriceInput : (key === 'sayPriceOutput' ? st.sayPriceOutput : st.sayPriceCache);
+      if (v !== undefined && v !== null && el.value !== String(v)) el.value = String(v);
+    });
+    // 滑块
+    var ranges = {
+      scale: Math.round((st.scale || 1) * 100),
+      bubbleOpacity: Math.round((st.bubbleOpacity || 1) * 100),
+      glowIntensity: Math.round((st.glowIntensity || 0) * 100),
+      glowRadius: Math.round(st.glowRadius || 0)
+    };
+    $$('#settingsRoot [data-range]').forEach(function (el) {
+      var key = el.dataset.range;
+      if (el === document.activeElement) return;
+      if (ranges[key] !== undefined && String(ranges[key]) !== el.value) el.value = String(ranges[key]);
+      var lab = $('[data-range-val="' + key + '"]');
+      if (lab) lab.textContent = key === 'glowRadius' ? String(ranges[key]) : (ranges[key] + '%');
+    });
+    // 空闲休眠选项
+    $$('#setSleepRow [data-idle]').forEach(function (b) {
+      var on = +b.dataset.idle === st.idleSleepMinutes;
+      b.classList.toggle('primary', on);
+    });
+    // 连接方式（以用户当前选择为准，避免输入远程地址时被后台推送重置）
+    $$('#settingsRoot [data-conn-mode]').forEach(function (b) {
+      b.classList.toggle('primary', b.dataset.connMode === omConnMode);
+    });
+    var customBox = $('#connCustomBox');
+    if (customBox) customBox.style.display = omConnMode === 'custom' ? '' : 'none';
+    var addrEl = $('#setConnAddr');
+    if (addrEl) setText('setConnAddr', omConnMode === 'custom' ? (st.opencodeUrl || '未填写') : (st.localUrl || (st.localAvailable ? '本机服务' : '未检测到本机服务')));
+    var urlEl = $('#settingsRoot [data-conn-url]');
+    if (urlEl && urlEl !== document.activeElement && urlEl.value !== (st.opencodeUrl || '')) urlEl.value = st.opencodeUrl || '';
+    var statusEl = $('#setConnStatus');
+    if (statusEl) {
+      var span = statusEl.querySelector('span');
+      if (span) span.textContent = state.connected ? '已连接' : '未连接';
+    }
   }
 
   window.__omRenderPage = function (name, state) {
@@ -1508,7 +1579,9 @@
     if (name === 'settings') { omRenderSettings(st); return; }
   };
 
-  window.__omApply = function (state) {
+  window.__omApply = function (state, seq) {
+    if (seq && window.__omSeq && seq <= window.__omSeq) return true;
+    if (seq) window.__omSeq = seq;
     window.__omState = state;
     // 会话
     var offMap = {};
@@ -1546,7 +1619,12 @@
     });
     var activePageEl = document.querySelector('.page.active');
     var activePageName = activePageEl ? activePageEl.id.replace('page-', '') : 'today';
+    var scroller = $('#main');
+    var prevScroll = scroller ? scroller.scrollTop : 0;
+    var prevPageName = window.__omActivePage || activePageName;
     if (window.__omRenderPage) window.__omRenderPage(activePageName, state);
+    window.__omActivePage = activePageName;
+    if (scroller && prevPageName === activePageName) scroller.scrollTop = prevScroll;
     var sd = $('.side-dot');
     if (sd) sd.innerHTML = '<i></i>当前活跃 · ' + esc(omSkinNames[state.activeSkin] || omSkinNames[state.skinId] || '大肥鱼');
     var brandImg = $('.brand-ava img');
@@ -1560,6 +1638,7 @@
         showPage('sessions');
       }
     }
+    return true;
   };
 
   window.__omNavigate = function (page, sid) {

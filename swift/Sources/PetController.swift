@@ -8,7 +8,6 @@ final class PetController: NSObject, ObservableObject {
     static let shared = PetController()
 
     @Published var settingsSnapshot = SettingsSnapshot()
-    let settingsStore = SettingsStore()
 
     let skinOrder = ["deepseek", "claude", "gpt", "gemini"]
     let skinTable: [String: (label: String, modelLabel: String)] = [
@@ -149,6 +148,10 @@ final class PetController: NSObject, ObservableObject {
     var dismissedResultIds = Set<String>()
     var avatarCache: [String: NSImage] = [:]
     var doneDedup: [String: Double] = [:]
+    enum CompletionSource { case sse, pollInferred }
+    var pollCompletionPending: [String: Double] = [:]
+    var completionRecords: [String: (ok: Bool, at: Double)] = [:]
+    let T_POLL_COMPLETION_GRACE: Double = 1.5
     private var localServiceCache: ServerInfo?
     private var localServiceCacheAt: Double = 0
     private var lastMouseCheckAt: Double = 0
@@ -837,6 +840,8 @@ final class PetController: NSObject, ObservableObject {
                 // 5 秒轮询和 SSE 完成事件存在竞态：刚完成不久的会话不要再被过期快照塞回 running，
                 // 否则下一轮会重复触发一次「完成」礼花
                 if let doneAt = doneDedup[sid], now - doneAt < T_DEDUP { continue }
+                pollCompletionPending.removeValue(forKey: sid)
+                if !running.contains(sid) { completionRecords.removeValue(forKey: sid) }
                 running.insert(sid)
                 _ = ensureSig(sid)
                 if !isChildSession(sid) && sessionGoal[sid] == nil { refreshGoalSoon(sid) }
@@ -845,7 +850,8 @@ final class PetController: NSObject, ObservableObject {
             for sid in toRemove {
                 running.remove(sid)
                 clearAwaiting(sid)
-                onCompletion(sid: sid, ok: true, now: now)
+                // 轮询只能说明会话离开了 active 集合，不能直接断言成功；留一点宽限期等 SSE 的权威结果
+                pollCompletionPending[sid] = max(pollCompletionPending[sid] ?? 0, now + T_POLL_COMPLETION_GRACE)
             }
             // 轮询兜底：权限请求 / 表单提问挂起时，说明会话在等用户确认
             var waiting: [String: WaitInfo] = [:]
@@ -1001,6 +1007,8 @@ final class PetController: NSObject, ObservableObject {
             let s = ensureSig(sid)
             if !wasRunning {
                 doneDedup.removeValue(forKey: sid)
+                pollCompletionPending.removeValue(forKey: sid)
+                completionRecords.removeValue(forKey: sid)
                 s.startedAt = now
                 s.openTools.removeAll()
                 s.toolOpen = 0
@@ -1025,9 +1033,10 @@ final class PetController: NSObject, ObservableObject {
             }
             running.remove(sid)
             clearAwaiting(sid)
-            if wasActive {
+            pollCompletionPending.removeValue(forKey: sid)
+            if wasActive || !ok {
                 if !isChildSession(sid) { updateLastActive(sid) }
-                onCompletion(sid: sid, ok: ok, now: now)
+                onCompletion(sid: sid, ok: ok, now: now, source: .sse)
             }
             return
         }
@@ -1053,6 +1062,8 @@ final class PetController: NSObject, ObservableObject {
             sessionSteps.removeValue(forKey: sid)
             pendingFailureDetail.removeValue(forKey: sid)
             sessionFailures.removeValue(forKey: sid)
+            pollCompletionPending.removeValue(forKey: sid)
+            completionRecords.removeValue(forKey: sid)
         }
         lastAnyActivity = now
         updateLastActive(sid)
@@ -1310,9 +1321,19 @@ final class PetController: NSObject, ObservableObject {
         return nil
     }
 
-    func onCompletion(sid: String, ok: Bool, now: Double) {
-        if now - (doneDedup[sid] ?? -1e9) < T_DEDUP { return }
+    func onCompletion(sid: String, ok: Bool, now: Double, source: CompletionSource = .sse) {
+        let isCorrection = source == .sse && !ok && (completionRecords[sid]?.ok == true)
+        if !isCorrection {
+            if let rec = completionRecords[sid] {
+                // 同一轮已经收过结果（相同结果或已明确失败），不再重复触发
+                if rec.ok == ok || rec.ok == false { return }
+                return
+            }
+            if now - (doneDedup[sid] ?? -1e9) < T_DEDUP { return }
+        }
+        completionRecords[sid] = (ok: ok, at: now)
         doneDedup[sid] = now
+        pollCompletionPending.removeValue(forKey: sid)
         let meta = metaFor(sid)
         if !isChildSession(sid) && (sid == lastActiveSid || running.isEmpty) {
             lastActiveTitle = meta.title
@@ -1649,6 +1670,13 @@ final class PetController: NSObject, ObservableObject {
 
     @objc func tick() {
         let now = nowSec()
+        let duePoll = pollCompletionPending.filter { now >= $0.value }.map(\.key)
+        for sid in duePoll {
+            pollCompletionPending.removeValue(forKey: sid)
+            onCompletion(sid: sid, ok: true, now: now, source: .pollInferred)
+        }
+        completionRecords = completionRecords.filter { now - $0.value.at <= 3600 }
+        pollCompletionPending = pollCompletionPending.filter { $0.value >= now - 1 }
         for sid in sigs.keys where !running.contains(sid) { sigs.removeValue(forKey: sid) }
         for sid in sessionSteps.keys where !running.contains(sid) && !awaitingSessions.contains(sid) { sessionSteps.removeValue(forKey: sid) }
         for (sid, list) in toolStats {
@@ -2364,9 +2392,6 @@ final class PetController: NSObject, ObservableObject {
         if snap != settingsSnapshot {
             settingsSnapshot = snap
         }
-        if snap != settingsStore.snapshot {
-            settingsStore.snapshot = snap
-        }
     }
 
     // MARK: - 窗口 / 托盘
@@ -2677,6 +2702,8 @@ final class PetController: NSObject, ObservableObject {
             toolStats.removeValue(forKey: sid)
             sessionSteps.removeValue(forKey: sid)
             pendingFailureDetail.removeValue(forKey: sid)
+            pollCompletionPending.removeValue(forKey: sid)
+            completionRecords.removeValue(forKey: sid)
             markJournalInterrupted(sid: sid)
             publishState(force: true)
             Task { @MainActor in
@@ -3001,48 +3028,7 @@ final class PetController: NSObject, ObservableObject {
     }
 
     func updateWorkbenchSnapshot(st: RuntimeState? = nil, now: Double? = nil) {
-        var snap = WorkbenchSnapshot()
-        snap.journal = journal
-        let s = st ?? lastState
-        if let s {
-            snap.running = s.progressSessions
-            snap.waiting = s.waitingItems
-            snap.notice = s.notice
-            snap.activeModels = s.activeModels
-            snap.currentSkinId = s.skinId
-        } else {
-            snap.currentSkinId = effectiveSkinId
-        }
-        let usage = talkUsageSummary().today
-        snap.todayTalkCost = todayTalkCost(usage)
-        snap.todayCalls = usage.calls
-        snap.todayTokens = usage.inputTokens + usage.outputTokens
-        if let s {
-            snap.todayMood = s.mood.rawValue
-            snap.todayStatusLabel = moodLabels[s.mood] ?? "空闲"
-        }
-        snap.connected = syncedOnce || sseConnected
-        #if PREVIEW
-        if PreviewSupport.isDemo { snap.connected = true }
-        #endif
-        snap.generating = !running.isEmpty
-        snap.updatedAt = now ?? nowSec()
-        snap.journalRevision = journalRevision
-        let old = workbench.snapshot
-        let changed = old.journalRevision != journalRevision
-            || old.running != snap.running
-            || old.waiting != snap.waiting
-            || old.notice != snap.notice
-            || old.activeModels != snap.activeModels
-            || old.currentSkinId != snap.currentSkinId
-            || old.todayTalkCost != snap.todayTalkCost
-            || old.todayTokens != snap.todayTokens
-            || old.todayMood != snap.todayMood
-            || old.todayStatusLabel != snap.todayStatusLabel
-            || old.connected != snap.connected
-            || old.generating != snap.generating
-            || old.todayCalls != snap.todayCalls
-        if changed { workbench.snapshot = snap }
+        // 工作台数据由 Web 桥接按 key 直接构建；这里只负责通知桥接层检查是否有变化
         workbenchWeb?.schedulePush()
     }
 
@@ -3192,6 +3178,12 @@ final class PetController: NSObject, ObservableObject {
         }
     }
 
+    func setTokenHubURL(_ url: String) {
+        config.tokenHubUrl = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        saveConfig()
+        updateSettingsSnapshot()
+    }
+
     func setSayTone(_ tone: String) {
         guard ["normal", "tease", "encourage"].contains(tone) else { return }
         config.sayTone = tone
@@ -3233,6 +3225,16 @@ final class PetController: NSObject, ObservableObject {
         p.orderOut(nil)
         p.contentView = nil
         petMenuPanel = nil
+    }
+
+    func showPetMenuFromWorkbench() {
+        let anchor: NSPoint
+        if let f = petWindow?.frame {
+            anchor = NSPoint(x: f.maxX - 24, y: f.midY + 40)
+        } else {
+            anchor = NSPoint(x: 500, y: 500)
+        }
+        showPetMenu(kind: "main", near: anchor)
     }
 
     func showPetContextMenu(_ event: NSEvent) {
