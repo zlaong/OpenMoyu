@@ -8,14 +8,39 @@ private final class WeakMessageHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
+private final class WindowDragHandleView: NSView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) {
+        window?.performDrag(with: event)
+    }
+    override func mouseUp(with event: NSEvent) {
+        if event.clickCount == 2 { window?.performZoom(nil) }
+    }
+}
+
 final class WorkbenchWebViewController: NSViewController {
     let webView: WKWebView
+    private let container = NSView()
+    private let dragHandle = WindowDragHandleView()
+
     init(webView: WKWebView) {
         self.webView = webView
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError() }
-    override func loadView() { view = webView }
+    override func loadView() {
+        container.wantsLayer = true
+        container.addSubview(webView)
+        container.addSubview(dragHandle)
+        view = container
+    }
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        let b = container.bounds
+        webView.frame = b
+        // 顶部 30pt 作为窗口拖动条（红绿灯按钮在窗口层级更高，不受影响）
+        dragHandle.frame = NSRect(x: 0, y: max(0, b.height - 30), width: b.width, height: min(30, b.height))
+    }
 }
 
 /// 小监工工作台：用系统 WKWebView 加载正式版 HTML 设计稿，数据由 Swift 推送、动作走白名单桥接。
@@ -46,9 +71,7 @@ final class WorkbenchWebController: NSObject, WKNavigationDelegate, WKUIDelegate
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.autoresizingMask = [.width, .height]
-        if #available(macOS 13.0, *) {
-            webView.setValue(true, forKey: "allowsLinkPreview")
-        }
+        webView.underPageBackgroundColor = NSColor(calibratedRed: 0.992, green: 0.973, blue: 0.925, alpha: 1)
         loadPage()
     }
 
@@ -205,6 +228,12 @@ final class WorkbenchWebController: NSObject, WKNavigationDelegate, WKUIDelegate
         case "lowFrameRate": if let b = value as? Bool { app.setLowFrameRate(b) }
         case "simpleShadow": if let b = value as? Bool { app.setSimpleShadow(b) }
         case "glowEnabled": if let b = value as? Bool { app.setGlowEnabled(b) }
+        case "glowIntensity": if let d = value as? Double { app.setGlowIntensity(d) }
+        case "glowRadius": if let d = value as? Double { app.setGlowRadius(d) }
+        case "sayPriceInput": if let d = value as? Double { app.setSayPrices(input: d, output: app.config.sayPriceOutput, cache: app.config.sayPriceCache) }
+        case "sayPriceOutput": if let d = value as? Double { app.setSayPrices(input: app.config.sayPriceInput, output: d, cache: app.config.sayPriceCache) }
+        case "sayPriceCache": if let d = value as? Double { app.setSayPrices(input: app.config.sayPriceInput, output: app.config.sayPriceOutput, cache: d) }
+        case "tokenHubUrl": if let s = value as? String { app.config.tokenHubUrl = s.trimmingCharacters(in: .whitespacesAndNewlines); app.saveConfig(); app.updateSettingsSnapshot() }
         case "idleSleep": if let n = value as? Int { app.setIdleSleepMinutes(n) }
         case "scale": if let d = value as? Double { app.setScale(d) }
         case "bubbleOpacity": if let d = value as? Double { app.setBubbleOpacity(d) }
@@ -233,13 +262,28 @@ final class WorkbenchWebController: NSObject, WKNavigationDelegate, WKUIDelegate
         case "testConnection":
             Task { @MainActor in
                 let msg = await app.testConnection(mode: app.config.connectionMode, url: app.config.opencodeUrl, password: app.config.opencodePassword)
+                self.toast(msg)
                 self.pushState(force: true)
-                _ = msg
             }
+        case "testSay":
+            Task { @MainActor in
+                let msg = await app.testSay(baseUrl: app.config.sayBaseUrl, model: app.config.sayModel, apiKey: app.config.sayApiKey)
+                self.toast(msg)
+            }
+        case "openTokenHub": app.openTokenHubAction()
+        case "togglePet": app.setPetVisible(!app.config.petVisible)
+        case "quit": NSApp.terminate(nil)
         case "openOpenCode": app.openOpenCode()
         case "clearJournal": app.clearJournalForWorkbench()
         default: break
         }
+    }
+
+    private func toast(_ text: String) {
+        let escaped = (text as NSString).replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "'", with: "\\'")
+            .replacingOccurrences(of: "\n", with: " ")
+        webView.evaluateJavaScript("window.__omToast && window.__omToast('\(escaped)');") { _, _ in }
     }
 
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {

@@ -2896,26 +2896,26 @@ final class PetController: NSObject, ObservableObject {
         let fallbackTitle = journal.sessions.first(where: { $0.id == sid })?.title ?? ""
         let title = (snap?.title ?? "").isEmpty ? (lastActiveTitle.isEmpty ? fallbackTitle : lastActiveTitle) : (snap?.title ?? "")
         let (kind, state) = reportKindAndState(mood: st?.mood)
-        let text = stripMarkup(line.text)
+        let rawText = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = stripMarkup(rawText)
         guard !text.isEmpty else { return }
         let skin = snap?.skinId ?? effectiveSkinId
         let rid = "\(Int(now * 1000))-\(line.id)"
-        let report = JournalReport(id: rid, at: now, text: text, emotion: line.emotion.rawValue,
+        let report = JournalReport(id: rid, at: now, text: rawText, emotion: line.emotion.rawValue,
                                    kind: kind, state: state, sessionId: sid, sessionTitle: title.isEmpty ? "未命名会话" : title, skinId: skin)
         journal.reports.append(report)
 
         if !sid.isEmpty {
             let idx = ensureJournalSession(id: sid, title: title, model: lastActiveModel, skinId: skin,
                                            startedAt: snap?.runStartedAt ?? now, now: now)
-            let display = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let node = JournalNode(id: rid, at: now, title: nodeTitle(for: kind), text: display)
+            let node = JournalNode(id: rid, at: now, title: nodeTitle(for: kind), text: rawText)
             if !journal.sessions[idx].nodes.contains(where: { $0.id == rid }) {
                 journal.sessions[idx].nodes.append(node)
                 if journal.sessions[idx].nodes.count > 40 { journal.sessions[idx].nodes.removeFirst(journal.sessions[idx].nodes.count - 40) }
             }
             if journal.sessions[idx].status == "running" {
                 journal.sessions[idx].conclusion = text
-                journal.sessions[idx].conclusionSub = "最新播报（\(fmtClock(now))）：\(display)"
+                journal.sessions[idx].conclusionSub = "最新播报（\(fmtClock(now))）：\(text)"
             }
         }
         pruneJournal(now: now)
@@ -3135,9 +3135,15 @@ final class PetController: NSObject, ObservableObject {
             "scale": config.scale,
             "bubbleOpacity": config.bubbleOpacity,
             "glowEnabled": config.glowEnabled,
+            "glowIntensity": config.glowIntensity,
+            "glowRadius": config.glowRadius,
             "lowFrameRate": config.lowFrameRate,
             "simpleShadow": config.simpleShadow,
             "idleSleepMinutes": config.idleSleepMinutes,
+            "sayPriceInput": config.sayPriceInput,
+            "sayPriceOutput": config.sayPriceOutput,
+            "sayPriceCache": config.sayPriceCache,
+            "tokenHubUrl": config.tokenHubUrl,
             "connectionMode": config.connectionMode,
             "opencodeUrl": config.opencodeUrl,
             "opencodePassword": config.opencodePassword,

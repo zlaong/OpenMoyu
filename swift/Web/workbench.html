@@ -416,12 +416,23 @@
     var r = e.target.closest('[data-range]');
     if (r) {
       var lab = $('[data-range-val="' + r.dataset.range + '"]');
-      if (lab) lab.textContent = r.value + '%';
+      if (lab) {
+        var key = r.dataset.range;
+        lab.textContent = (key === 'glowRadius') ? r.value : (r.value + '%');
+      }
     }
   });
   document.addEventListener('change', function (e) {
     var r = e.target.closest('[data-range]');
-    if (r) { omPost('setSetting', { key: r.dataset.range, value: +r.value }); return; }
+    if (r) {
+      var rk = r.dataset.range;
+      var rv = +r.value;
+      if (rk === 'glowIntensity') rv = rv / 100;
+      omPost('setSetting', { key: rk, value: rv });
+      return;
+    }
+    var pr = e.target.closest('[data-price]');
+    if (pr) { var pv = parseFloat(pr.value); if (!isNaN(pv)) omPost('setSetting', { key: pr.dataset.price, value: pv }); return; }
     var t = e.target.closest('[data-text]');
     if (t) { omPost('setSetting', { key: t.dataset.text, value: t.value }); return; }
     var k = e.target.closest('[data-say-key]');
@@ -869,6 +880,7 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () { t.classList.remove('show'); }, 1800);
   }
+  window.__omToast = showToast;
 
   /* ---------- 遮罩 ---------- */
   function openOverlay(id) {
@@ -1422,6 +1434,9 @@
           '<div class="set-row"><span>开机自动启动</span>' + sw('login', !!st.loginAtStartup) + '</div>' +
           '<div class="set-row"><span>桌宠说话 Token 花费（今日）</span><span class="val">' + cost + '</span></div>' +
           '<div class="set-row"><span>立即刷新状态</span><button class="btn small" data-call="refresh">刷新</button></div>' +
+          (st.tokenHubUrl ? '<div class="set-row"><span>Token Hub 看板</span><button class="btn small" data-call="openTokenHub">打开看板</button></div>' : '') +
+          '<div class="set-row"><span>桌宠显示</span><button class="btn small" data-call="togglePet">' + (st.petVisible ? '隐藏桌宠' : '显示桌宠') + '</button></div>' +
+          '<div class="set-row"><span>退出 OpenMoyu</span><button class="btn small" data-call="quit">退出</button></div>' +
         '</div>' +
         '<div class="card"><div class="card-head"><div class="card-title">桌宠模型</div><span class="badge' + (st.sayEnabled ? '' : ' gray') + '">' + (st.sayEnabled ? '已开启' : '已关闭') + '</span></div>' +
           '<div class="set-row"><span>桌宠说话</span>' + sw('sayEnabled', !!st.sayEnabled) + '</div>' +
@@ -1429,6 +1444,12 @@
           '<div class="set-row"><span>模型</span><input class="set-input" data-text="sayModel" value="' + esc(st.sayModel || '') + '"></div>' +
           '<div class="set-row"><span>密钥</span><input class="set-input" type="password" data-say-key placeholder="留空不修改"></div>' +
           '<div class="set-row"><span>今日 Token 输入 / 输出</span><span class="val">' + inputT + ' / ' + outputT + '</span></div>' +
+          '<div class="set-row"><span>单价（元/百万 token）</span><div style="display:flex;gap:4px">' +
+            '<input class="set-input" style="width:56px" type="number" step="0.1" data-price="sayPriceInput" value="' + (st.sayPriceInput || 0) + '">' +
+            '<input class="set-input" style="width:56px" type="number" step="0.1" data-price="sayPriceOutput" value="' + (st.sayPriceOutput || 0) + '">' +
+            '<input class="set-input" style="width:56px" type="number" step="0.01" data-price="sayPriceCache" value="' + (st.sayPriceCache || 0) + '">' +
+          '</div></div>' +
+          '<div class="set-row"><span>测试一下</span><button class="btn small" data-call="testSay">测试说话</button></div>' +
         '</div>' +
         '<div class="card"><div class="card-head"><div class="card-title">关于</div></div>' +
           '<div class="set-row"><span>版本</span><span class="val">v0.2.0</span></div>' +
@@ -1439,6 +1460,8 @@
           '<div class="set-row"><span>宠物大小</span><div style="display:flex;align-items:center;gap:8px"><input type="range" class="wb-range" min="60" max="180" step="5" value="' + Math.round((st.scale || 1) * 100) + '" data-range="scale"><span class="val" data-range-val="scale">' + Math.round((st.scale || 1) * 100) + '%</span></div></div>' +
           '<div class="set-row"><span>气泡透明度</span><div style="display:flex;align-items:center;gap:8px"><input type="range" class="wb-range" min="30" max="100" step="5" value="' + Math.round((st.bubbleOpacity || 1) * 100) + '" data-range="bubbleOpacity"><span class="val" data-range-val="bubbleOpacity">' + pct(st.bubbleOpacity || 1) + '</span></div></div>' +
           '<div class="set-row"><span>轮廓光晕</span>' + sw('glowEnabled', !!st.glowEnabled) + '</div>' +
+          '<div class="set-row"><span>光晕强度</span><div style="display:flex;align-items:center;gap:8px"><input type="range" class="wb-range" min="0" max="100" step="5" value="' + Math.round((st.glowIntensity || 0) * 100) + '" data-range="glowIntensity"><span class="val" data-range-val="glowIntensity">' + Math.round((st.glowIntensity || 0) * 100) + '%</span></div></div>' +
+          '<div class="set-row"><span>光晕范围</span><div style="display:flex;align-items:center;gap:8px"><input type="range" class="wb-range" min="0" max="20" step="1" value="' + Math.round(st.glowRadius || 0) + '" data-range="glowRadius"><span class="val" data-range-val="glowRadius">' + Math.round(st.glowRadius || 0) + '</span></div></div>' +
           '<div class="set-row"><span>低帧率动画（省电）</span>' + sw('lowFrameRate', !!st.lowFrameRate) + '</div>' +
           '<div class="set-row"><span>简化脚底阴影</span>' + sw('simpleShadow', !!st.simpleShadow) + '</div>' +
           '<div class="set-row"><span>空闲休眠</span><div style="display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end">' + sleepBtns + '</div></div>' +
