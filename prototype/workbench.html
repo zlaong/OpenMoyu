@@ -260,17 +260,44 @@
 
   .pet-preview { display: flex; gap: 12px; align-items: flex-end; }
   .pet-preview img { width: 96px; height: 96px; object-fit: contain; filter: drop-shadow(0 6px 10px rgba(94, 70, 44, 0.18)); }
-  .pet-bubble {
-    position: relative; flex: 1;
-    background: linear-gradient(180deg, var(--cream), var(--cream2));
-    border: 1px solid var(--line);
-    border-radius: 14px 14px 14px 5px;
-    padding: 9px 11px;
-    box-shadow: 0 5px 12px rgba(94, 70, 44, 0.14);
-    font-size: 12.5px; font-weight: 700; line-height: 1.55;
-    margin-bottom: 10px;
+  /* 与桌宠头顶真实气泡同一套语言：纸团有机圆角 + 左上豆形情绪牌 + 底部圆润小尖尾 */
+  .hud-bubble {
+    position: relative;
+    background: linear-gradient(180deg, #fffef8, #fbf4e4);
+    border: 1px solid rgba(184, 155, 122, 0.42);
+    border-radius: 26px 24px 27px 23px / 24px 26px 23px 27px;
+    box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, .9), 0 7px 16px rgba(94, 70, 44, .20), 0 2px 3px rgba(94, 70, 44, .10);
+    padding: 20px 16px 13px;
+    font-size: 14.5px; font-weight: 700; line-height: 1.6;
+    color: var(--brown); letter-spacing: .15px;
+    text-align: left;
   }
-  .pet-bubble .mood { margin-bottom: 5px; }
+  .hud-bubble::after {
+    content: ""; position: absolute; left: 50%; bottom: -7px;
+    width: 17px; height: 13px; background: #fbf4e4;
+    border-right: 1px solid rgba(184, 155, 122, 0.42);
+    border-bottom: 1px solid rgba(184, 155, 122, 0.42);
+    border-bottom-right-radius: 9px; border-top-left-radius: 3px;
+    transform: translateX(-50%) rotate(45deg) skew(6deg, 6deg);
+    box-shadow: 3px 3px 5px rgba(94, 70, 44, .08);
+  }
+  .hud-bean {
+    position: absolute; top: -12px; left: 16px;
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 4px 12px 4px 10px;
+    border-radius: 999px 999px 999px 6px;
+    color: #fff; font-size: 11px; font-weight: 700; letter-spacing: .5px;
+    transform: rotate(-4deg);
+    box-shadow: 0 2px 0 rgba(94, 70, 44, .16);
+    white-space: nowrap;
+  }
+  .hud-bean.normal { background: #6bb5d8; }
+  .hud-bean.proud { background: #9b86e0; }
+  .hud-bean.complain { background: #e57f97; }
+  .hud-bean.worry { background: #dfa63a; }
+  .hud-bean.comfort { background: #5cbb8c; }
+  .hud-bubble em { font-style: normal; color: #2c8f9e; font-weight: 700; background: none; padding: 0; }
+  .pet-bubble { flex: 1; margin: 10px 0 14px; padding: 18px 13px 11px; font-size: 12.5px; }
   .capsule {
     margin-top: 10px; display: inline-flex; align-items: center; gap: 6px;
     font-size: 11px; font-weight: 600; padding: 4px 10px; border-radius: 999px;
@@ -426,14 +453,7 @@
   .preview-card h4 { margin: 0 0 4px; font-size: 13px; font-weight: 700; }
   .preview-card p { margin: 0 0 12px; font-size: 11.5px; color: var(--brown2); font-weight: 700; }
   .preview-card img { width: 140px; height: 140px; object-fit: contain; filter: drop-shadow(0 8px 14px rgba(94, 70, 44, 0.16)); }
-  .preview-bubble {
-    position: relative; margin: 6px auto 0; max-width: 300px; text-align: left;
-    background: linear-gradient(180deg, var(--cream), var(--cream2));
-    border: 1px solid var(--line); border-radius: 14px 14px 14px 5px;
-    padding: 10px 12px; box-shadow: 0 6px 14px rgba(94, 70, 44, 0.14);
-    font-size: 12.5px; font-weight: 700; line-height: 1.6;
-  }
-  .preview-bubble .mood { margin-bottom: 5px; }
+  .preview-bubble { margin: 22px auto 0; max-width: 310px; width: 100%; padding: 22px 16px 14px; }
   .preview-name { margin-top: 6px; font-size: 11px; font-weight: 600; color: var(--green-deep); }
   .preview-note { margin-top: 12px; font-size: 11.5px; color: var(--brown3); font-weight: 700; line-height: 1.55; }
 
@@ -500,8 +520,7 @@
   }
   .pet-mock-stage { position: relative; width: 260px; text-align: center; }
   .pet-mock-stage img { width: 190px; height: 190px; object-fit: contain; display: block; margin: 6px auto 0; filter: drop-shadow(0 10px 18px rgba(94, 70, 44, 0.18)); }
-  .pet-mock-bubble { position: relative; display: inline-block; background: linear-gradient(180deg, var(--cream), var(--cream2)); border: 1px solid var(--line); border-radius: 14px; padding: 8px 11px; box-shadow: 0 5px 12px rgba(94, 70, 44, 0.14); font-size: 11.5px; font-weight: 700; line-height: 1.5; }
-  .pet-mock-bubble::after { content: ""; position: absolute; left: 50%; bottom: -6px; width: 12px; height: 12px; background: var(--cream2); border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); transform: translateX(-50%) rotate(45deg); border-radius: 0 0 3px 0; }
+  .pet-mock-bubble { display: inline-block; margin: 10px auto 4px; max-width: 240px; padding: 20px 14px 12px; font-size: 12.5px; }
   .go-chip { display: inline-flex; align-items: center; gap: 4px; margin-top: 8px; padding: 4px 11px; border-radius: 999px; background: var(--yellow-soft); border: 1px solid var(--yellow-line); color: var(--yellow); font-size: 11px; font-weight: 700; }
   .pet-menu { width: 190px; background: rgba(255, 253, 247, 0.96); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 24px rgba(60, 44, 28, 0.18); padding: 5px; }
   .pet-menu button { width: 100%; text-align: left; border: none; background: none; border-radius: 8px; padding: 7px 9px; font-size: 11.5px; font-weight: 600; color: var(--brown); display: flex; align-items: center; justify-content: space-between; }
@@ -695,9 +714,9 @@
             <div class="card-head"><div class="card-title">她现在的样子</div><button class="card-link" data-open-overlay="overlay-pet">右键菜单预览 →</button></div>
             <div class="pet-preview">
               <img src="pet-deepseek.png" alt="蓝毛小女仆">
-              <div class="pet-bubble">
-                <span class="mood proud">得意</span>
-                改完两处样式了，<em class="hl">正在跑构建验证</em>，还差最后一步。
+              <div class="hud-bubble pet-bubble">
+                <span class="hud-bean proud">得意</span>
+                改完两处样式了，<em>正在跑构建验证</em>，还差最后一步。
               </div>
             </div>
             <div><span class="capsule">▸ 改文件 ×2 · 跑命令</span></div>
@@ -788,8 +807,8 @@
           <p>调完看看她这样说合不合适</p>
           <img id="previewPet" src="pet-deepseek.png" alt="桌宠预览">
           <div class="preview-name" id="previewName">当前预览 · 蓝毛小女仆</div>
-          <div class="preview-bubble" id="previewBubble">
-            <span class="mood proud" id="previewMood">得意</span>
+          <div class="hud-bubble preview-bubble" id="previewBubble">
+            <span class="hud-bean normal" id="previewMood">平常</span>
             <div id="previewText">改完两处样式了，<em>正在跑构建验证</em>，还差最后一步。</div>
           </div>
           <div class="preview-note">话量只影响主动播报，不影响「等你确认」和「出错」这类必须让你知道的提醒。</div>
@@ -926,7 +945,7 @@
     </div>
     <div class="pet-mock">
       <div class="pet-mock-stage">
-        <div class="pet-mock-bubble"><span class="mood worry" style="margin-bottom:4px">担心</span><br>有个改动等你点头，<em class="hl">确认后我就继续</em>。</div>
+        <div class="hud-bubble pet-mock-bubble"><span class="hud-bean worry">担心</span>有个改动等你点头，<em>确认后我就继续</em>。</div>
         <img src="pet-deepseek.png" alt="">
         <div><span class="go-chip">去看看 →</span></div>
       </div>
@@ -1258,13 +1277,13 @@
       encourage: '别担心，设置页密码框样式已经改完两处文件，<em>正在跑构建验证</em>，马上就好啦～'
     }
   };
-  var toneMood = { normal: { label: '平常', cls: '' }, tease: { label: '吐槽', cls: 'tease' }, encourage: { label: '得意', cls: 'proud' } };
+  var toneMood = { normal: { label: '平常', cls: 'normal' }, tease: { label: '吐槽', cls: 'complain' }, encourage: { label: '安慰', cls: 'comfort' } };
 
   function updatePreview() {
     var m = toneMood[styleState.tone];
     var moodEl = $('#previewMood');
     moodEl.textContent = m.label;
-    moodEl.className = 'mood ' + m.cls;
+    moodEl.className = 'hud-bean ' + m.cls;
     $('#previewText').innerHTML = previewTexts[styleState.amount][styleState.tone];
   }
   function bindSeg(id, key) {
