@@ -12,7 +12,7 @@ final class PetController: NSObject, ObservableObject {
 
     let skinOrder = ["deepseek", "claude", "gpt", "gemini"]
     let skinTable: [String: (label: String, modelLabel: String)] = [
-        "deepseek": ("蓝毛小女仆", "DeepSeek"),
+        "deepseek": ("大肥鱼", "DeepSeek"),
         "claude": ("花花娘", "Claude"),
         "gpt": ("白龙娘", "GPT"),
         "gemini": ("猫娘", "Gemini"),
@@ -51,6 +51,19 @@ final class PetController: NSObject, ObservableObject {
         return dir.appendingPathComponent("usage.json")
     }()
     var talkUsageDays: [String: TalkUsageTotals] = [:]
+
+    // 小监工工作台：播报记录 / 会话复盘 / 页面路由
+    let workbench = WorkbenchStore()
+    var journal = JournalData()
+    let journalURL: URL = {
+        let base = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support", isDirectory: true)
+        let dir = base.appendingPathComponent("OpenMoyu", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("journal.json")
+    }()
+    var mutedUntil: Double = 0
+    var snoozedUntil: Double = 0
 
     // UI
     var statusItem: NSStatusItem?
@@ -197,6 +210,7 @@ final class PetController: NSObject, ObservableObject {
         loadManifest()
         loadConfig()
         loadUsage()
+        loadJournal()
         effectiveSkinId = config.skinMode == "fixed" ? config.skinId : "deepseek"
         // 登录自启时不露桌宠（视同休眠退场），等 OpenCode 有活跃消息时自动唤醒
         if launchedAtLogin { autoHidden = true }
@@ -207,6 +221,7 @@ final class PetController: NSObject, ObservableObject {
         petView.onDragStarted = { [weak self] in self?.handleDragStart() }
         petView.onDragEnded = { [weak self] in self?.handleDragEnd() }
         petView.onOpenOpenCode = { [weak self] in self?.openOpenCode() }
+        petView.onRightClick = { [weak self] event in self?.showPetContextMenu(event) }
         petView.onPlayClip = { [weak self] name, loop, onEnded in self?.playClip(name, loop: loop, onEnded: onEnded) }
         talker.configProvider = { [weak self] in
             guard let self else { return TalkConfig(enabled: false, baseUrl: "", model: "", apiKey: "", cadence: "normal") }
@@ -216,13 +231,20 @@ final class PetController: NSObject, ObservableObject {
                 model: self.config.sayModel,
                 apiKey: self.config.sayApiKey,
                 cadence: self.config.sayCadence,
-                visible: self.config.petVisible && !self.autoHidden && !self.isSystemSuspended
+                visible: self.config.petVisible && !self.autoHidden && !self.isSystemSuspended && self.mutedUntil <= nowSec() && self.snoozedUntil <= nowSec(),
+                tone: self.config.sayTone,
+                eventSummary: self.config.sayEventSummary,
+                eventWait: self.config.sayEventWait,
+                eventResult: self.config.sayEventResult,
+                eventIdle: self.config.sayEventIdle
             )
         }
         talker.snapshotProvider = { [weak self] in self?.buildSpeechSnapshot() }
         talker.onLine = { [weak self] line in
             guard let self else { return }
+            if self.mutedUntil > nowSec() || self.snoozedUntil > nowSec() { return }
             self.speechLine = line
+            self.recordSpeechReport(line)
             self.publishState(force: true)
         }
         talker.onUsage = { [weak self] model, usage in
@@ -420,6 +442,7 @@ final class PetController: NSObject, ObservableObject {
         config.bubbleOpacity = min(1.0, max(0.3, config.bubbleOpacity))
         config.idleSleepMinutes = min(120, max(0, config.idleSleepMinutes))
         if !["quiet", "normal", "chatty"].contains(config.sayCadence) { config.sayCadence = "normal" }
+        if !["normal", "tease", "encourage"].contains(config.sayTone) { config.sayTone = "normal" }
         config.sayBaseUrl = config.sayBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         if config.sayBaseUrl.isEmpty { config.sayBaseUrl = defaultSayBaseUrl }
         config.sayModel = config.sayModel.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1288,16 +1311,20 @@ final class PetController: NSObject, ObservableObject {
             let steps = sessionSteps[sid] ?? []
             let durationMs = (s?.startedAt ?? 0) > 0 ? max(0, (now - (s?.startedAt ?? now)) * 1000) : 0
             let skin = skinForModel(meta.model) ?? effectiveSkinId
+            let title = meta.title.isEmpty ? (lastActiveTitle.isEmpty ? "未命名对话" : lastActiveTitle) : meta.title
+            let failureDetail = ok ? "" : (pendingFailureDetail[sid] ?? "执行失败")
             lastResult = CompletionNoticeItem(
                 id: "\(sid):\(Int(now * 1000))",
                 kind: ok ? "success" : "error",
-                sessionTitle: meta.title.isEmpty ? (lastActiveTitle.isEmpty ? "未命名对话" : lastActiveTitle) : meta.title,
+                sessionTitle: title,
                 skinId: skin,
                 at: now,
                 durationMs: durationMs,
                 steps: steps.count,
-                detail: ok ? "" : (pendingFailureDetail[sid] ?? "执行失败")
+                detail: failureDetail
             )
+            recordCompletionInJournal(sid: sid, ok: ok, title: title, model: meta.model, skin: skin,
+                                     durationMs: durationMs, steps: steps.count, detail: failureDetail, now: now)
         }
         pendingFailureDetail.removeValue(forKey: sid)
         sessionSteps.removeValue(forKey: sid)
@@ -1600,7 +1627,7 @@ final class PetController: NSObject, ObservableObject {
             since: moodSince, error: offline ? (offlineError ?? "连接失败") : nil, now: now,
             waitLabel: wait?.label ?? "", waitDetail: wait?.detail ?? "", sessions: Array(sessions),
             waitingItems: waitingItems, progressSessions: progressSessions, notice: notice,
-            speech: speechLine
+            speech: (now < mutedUntil || now < snoozedUntil) ? nil : speechLine
         )
         return base
     }
@@ -1707,6 +1734,8 @@ final class PetController: NSObject, ObservableObject {
             }
             refreshTray(state: st)
             updateSettingsSnapshot(state: st)
+            syncJournal(st: st, now: now)
+            updateWorkbenchSnapshot(st: st, now: now)
             if st.mood == .idle || st.mood == .connecting || st.mood == .offline {
                 scheduleIdleLife(state: st)
             } else {
@@ -2296,6 +2325,11 @@ final class PetController: NSObject, ObservableObject {
         snap.sayModel = config.sayModel
         snap.sayApiKey = config.sayApiKey
         snap.sayCadence = config.sayCadence
+        snap.sayTone = config.sayTone
+        snap.sayEventSummary = config.sayEventSummary
+        snap.sayEventWait = config.sayEventWait
+        snap.sayEventResult = config.sayEventResult
+        snap.sayEventIdle = config.sayEventIdle
         snap.sayPriceInput = config.sayPriceInput
         snap.sayPriceOutput = config.sayPriceOutput
         snap.sayPriceCache = config.sayPriceCache
@@ -2618,6 +2652,7 @@ final class PetController: NSObject, ObservableObject {
             toolStats.removeValue(forKey: sid)
             sessionSteps.removeValue(forKey: sid)
             pendingFailureDetail.removeValue(forKey: sid)
+            markJournalInterrupted(sid: sid)
             publishState(force: true)
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 400_000_000)
@@ -2729,6 +2764,328 @@ final class PetController: NSObject, ObservableObject {
         NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { _, _ in }
     }
 
+    // MARK: - 小监工工作台：播报记录 / 会话复盘 / 轻量操作
+
+    func stripMarkup(_ text: String) -> String {
+        text.replacingOccurrences(of: "[[", with: "")
+            .replacingOccurrences(of: "]]", with: "")
+            .replacingOccurrences(of: "**", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func fmtClock(_ at: Double) -> String {
+        guard at > 0 else { return "--:--" }
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f.string(from: Date(timeIntervalSinceReferenceDate: at))
+    }
+
+    func loadJournal() {
+        if let data = try? Data(contentsOf: journalURL),
+           let saved = try? JSONDecoder().decode(JournalData.self, from: data) {
+            journal = saved
+        }
+        // 上次退出时还在进行中的会话，重启后按已结束处理，避免一直挂着「进行中」
+        let now = nowSec()
+        var changed = false
+        for i in journal.sessions.indices where journal.sessions[i].status == "running" {
+            journal.sessions[i].status = "done"
+            journal.sessions[i].endedAt = now
+            if journal.sessions[i].conclusion.isEmpty { journal.sessions[i].conclusion = "会话已结束" }
+            changed = true
+        }
+        if changed { saveJournal() }
+        pruneJournal(now: now)
+        updateWorkbenchSnapshot(now: now)
+    }
+
+    func saveJournal() {
+        let data = (try? JSONEncoder().encode(journal)) ?? Data()
+        try? data.write(to: journalURL, options: .atomic)
+    }
+
+    func pruneJournal(now: Double) {
+        let cutoff = now - 30 * 24 * 3600
+        journal.reports = Array(journal.reports.filter { $0.at >= cutoff }.suffix(500))
+        journal.sessions = Array(journal.sessions.filter { $0.status == "running" || max($0.startedAt, $0.endedAt) >= cutoff }.sorted { $0.startedAt < $1.startedAt }.suffix(200))
+    }
+
+    func ensureJournalSession(id: String, title: String, model: String, skinId: String, startedAt: Double, now: Double) -> Int {
+        if let idx = journal.sessions.firstIndex(where: { $0.id == id }) {
+            if journal.sessions[idx].title.isEmpty || journal.sessions[idx].title == "未命名对话", !title.isEmpty {
+                journal.sessions[idx].title = title
+            }
+            if !model.isEmpty { journal.sessions[idx].model = model }
+            if !skinId.isEmpty { journal.sessions[idx].skinId = skinId }
+            return idx
+        }
+        let rec = JournalSession(
+            id: id,
+            title: title.isEmpty ? "未命名会话" : title,
+            model: model,
+            skinId: skinId.isEmpty ? effectiveSkinId : skinId,
+            status: "running",
+            startedAt: startedAt > 0 ? startedAt : now
+        )
+        journal.sessions.append(rec)
+        return journal.sessions.count - 1
+    }
+
+    func reportKindAndState(mood: Mood?) -> (kind: String, state: String) {
+        switch mood {
+        case .waiting: return ("wait", "等你确认")
+        case .success: return ("done", "完成")
+        case .error: return ("error", "出错")
+        case .idle: return ("idle", "空闲")
+        case .offline, .connecting: return ("idle", "离线")
+        default: return ("summary", "干活中")
+        }
+    }
+
+    func nodeTitle(for kind: String) -> String {
+        switch kind {
+        case "wait": return "需要你拍板"
+        case "done": return "完成"
+        case "error": return "遇到问题"
+        case "idle": return "空闲闲聊"
+        default: return "阶段总结"
+        }
+    }
+
+    func recordSpeechReport(_ line: SpeechLine) {
+        let now = nowSec()
+        let snap = buildSpeechSnapshot()
+        let st = lastState
+        let sid: String = snap?.sessionId ?? st?.progressSessions.first?.id ?? lastActiveSid ?? ""
+        let fallbackTitle = journal.sessions.first(where: { $0.id == sid })?.title ?? ""
+        let title = (snap?.title ?? "").isEmpty ? (lastActiveTitle.isEmpty ? fallbackTitle : lastActiveTitle) : (snap?.title ?? "")
+        let (kind, state) = reportKindAndState(mood: st?.mood)
+        let text = stripMarkup(line.text)
+        guard !text.isEmpty else { return }
+        let skin = snap?.skinId ?? effectiveSkinId
+        let rid = "\(Int(now * 1000))-\(line.id)"
+        let report = JournalReport(id: rid, at: now, text: text, emotion: line.emotion.rawValue,
+                                   kind: kind, state: state, sessionId: sid, sessionTitle: title.isEmpty ? "未命名会话" : title, skinId: skin)
+        journal.reports.append(report)
+
+        if !sid.isEmpty {
+            let idx = ensureJournalSession(id: sid, title: title, model: lastActiveModel, skinId: skin,
+                                           startedAt: snap?.runStartedAt ?? now, now: now)
+            let display = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let node = JournalNode(id: rid, at: now, title: nodeTitle(for: kind), text: display)
+            if !journal.sessions[idx].nodes.contains(where: { $0.id == rid }) {
+                journal.sessions[idx].nodes.append(node)
+                if journal.sessions[idx].nodes.count > 40 { journal.sessions[idx].nodes.removeFirst(journal.sessions[idx].nodes.count - 40) }
+            }
+            if journal.sessions[idx].status == "running" {
+                journal.sessions[idx].conclusion = text
+                journal.sessions[idx].conclusionSub = "最新播报（\(fmtClock(now))）：\(display)"
+            }
+        }
+        pruneJournal(now: now)
+        saveJournal()
+        updateWorkbenchSnapshot()
+    }
+
+    func syncJournal(st: RuntimeState, now: Double) {
+        let before = journal
+        for p in st.progressSessions where !p.id.isEmpty {
+            let idx = ensureJournalSession(id: p.id, title: p.title, model: p.model, skinId: p.skinId, startedAt: p.startedAt, now: now)
+            if journal.sessions[idx].status != "running" && journal.sessions[idx].endedAt == 0 {
+                journal.sessions[idx].status = "running"
+            }
+            if journal.sessions[idx].status == "done" || journal.sessions[idx].status == "error" {
+                // OpenCode 同一个会话又开始了新一轮，重新记为进行中
+                journal.sessions[idx].status = "running"
+                journal.sessions[idx].endedAt = 0
+                journal.sessions[idx].conclusion = ""
+            }
+            for step in p.steps {
+                let sid = "\(p.id):\(step.id)"
+                if !journal.sessions[idx].steps.contains(where: { $0.id == sid }) {
+                    journal.sessions[idx].steps.append(JournalStep(id: sid, label: step.label, detail: step.detail, failed: step.failed))
+                    if journal.sessions[idx].steps.count > 40 {
+                        journal.sessions[idx].steps.removeFirst(journal.sessions[idx].steps.count - 40)
+                    }
+                }
+            }
+        }
+        if journal != before {
+            pruneJournal(now: now)
+            saveJournal()
+            updateWorkbenchSnapshot(st: st, now: now)
+        }
+    }
+
+    func recordCompletionInJournal(sid: String, ok: Bool, title: String, model: String, skin: String, durationMs: Double, steps: Int, detail: String, now: Double) {
+        let idx = ensureJournalSession(id: sid, title: title, model: model, skinId: skin, startedAt: now - durationMs / 1000, now: now)
+        journal.sessions[idx].status = ok ? "done" : "error"
+        journal.sessions[idx].endedAt = now
+        journal.sessions[idx].durationMs = durationMs
+        let latest = journal.reports.last(where: { $0.sessionId == sid })
+        if ok {
+            let summary = latest.map { stripMarkup($0.text) } ?? ""
+            journal.sessions[idx].conclusion = summary.isEmpty ? "任务已成功完成。" : summary
+            journal.sessions[idx].conclusionSub = "完成播报（\(fmtClock(now))）：\(summary)"
+            journal.sessions[idx].nodes.append(JournalNode(id: "done-\(sid)-\(Int(now))", at: now, title: "完成", text: summary.isEmpty ? "任务已完成" : summary))
+        } else {
+            journal.sessions[idx].conclusion = detail.isEmpty ? "执行失败" : detail
+            journal.sessions[idx].conclusionSub = "出错播报（\(fmtClock(now))）：\(detail.isEmpty ? "执行失败" : detail)"
+            journal.sessions[idx].nodes.append(JournalNode(id: "err-\(sid)-\(Int(now))", at: now, title: "出错", text: detail.isEmpty ? "执行失败" : detail))
+        }
+        if journal.sessions[idx].nodes.count > 40 {
+            journal.sessions[idx].nodes.removeFirst(journal.sessions[idx].nodes.count - 40)
+        }
+        pruneJournal(now: now)
+        saveJournal()
+        updateWorkbenchSnapshot(now: now)
+    }
+
+    func markJournalInterrupted(sid: String) {
+        guard let idx = journal.sessions.firstIndex(where: { $0.id == sid }) else { return }
+        let now = nowSec()
+        journal.sessions[idx].status = "done"
+        journal.sessions[idx].endedAt = now
+        if journal.sessions[idx].conclusion.isEmpty { journal.sessions[idx].conclusion = "已手动中断。" }
+        journal.sessions[idx].conclusionSub = "已手动中断（\(fmtClock(now))）"
+        journal.sessions[idx].nodes.append(JournalNode(id: "stop-\(sid)-\(Int(now))", at: now, title: "手动中断", text: "主人中断了这个会话"))
+        saveJournal()
+        updateWorkbenchSnapshot(now: now)
+    }
+
+    func todayTalkCost(_ usage: TalkUsageTotals) -> Double {
+        let cached = min(usage.cachedTokens, usage.inputTokens)
+        let uncached = max(0, usage.inputTokens - cached)
+        return (Double(uncached) * config.sayPriceInput + Double(cached) * config.sayPriceCache + Double(usage.outputTokens) * config.sayPriceOutput) / 1_000_000
+    }
+
+    func updateWorkbenchSnapshot(st: RuntimeState? = nil, now: Double? = nil) {
+        var snap = WorkbenchSnapshot()
+        snap.journal = journal
+        let s = st ?? lastState
+        if let s {
+            snap.running = s.progressSessions
+            snap.waiting = s.waitingItems
+            snap.notice = s.notice
+            snap.activeModels = s.activeModels
+            snap.currentSkinId = s.skinId
+        } else {
+            snap.currentSkinId = effectiveSkinId
+        }
+        let usage = talkUsageSummary().today
+        snap.todayTalkCost = todayTalkCost(usage)
+        snap.todayCalls = usage.calls
+        snap.todayTokens = usage.inputTokens + usage.outputTokens
+        if let s {
+            snap.todayMood = s.mood.rawValue
+            snap.todayStatusLabel = moodLabels[s.mood] ?? "空闲"
+        }
+        snap.connected = syncedOnce || sseConnected
+        snap.generating = !running.isEmpty
+        snap.updatedAt = now ?? nowSec()
+        if snap != workbench.snapshot {
+            workbench.snapshot = snap
+        }
+    }
+
+    func openWorkbench(page: WorkbenchPage, sessionId: String? = nil) {
+        hideMenuPanel()
+        workbench.page = page
+        if let sid = sessionId { workbench.selectedSessionId = sid }
+        openSettingsWindow()
+    }
+
+    func setSayTone(_ tone: String) {
+        guard ["normal", "tease", "encourage"].contains(tone) else { return }
+        config.sayTone = tone
+        saveConfig()
+        updateSettingsSnapshot()
+    }
+
+    func setSayEvent(_ key: String, _ enabled: Bool) {
+        switch key {
+        case "summary": config.sayEventSummary = enabled
+        case "wait": config.sayEventWait = enabled
+        case "result": config.sayEventResult = enabled
+        case "idle": config.sayEventIdle = enabled
+        default: return
+        }
+        saveConfig()
+        updateSettingsSnapshot()
+    }
+
+    func toggleJournalNodeFlag(sessionId: String, nodeId: String) {
+        guard let si = journal.sessions.firstIndex(where: { $0.id == sessionId }),
+              let ni = journal.sessions[si].nodes.firstIndex(where: { $0.id == nodeId }) else { return }
+        journal.sessions[si].nodes[ni].flagged.toggle()
+        saveJournal()
+        updateWorkbenchSnapshot()
+    }
+
+    func showPetContextMenu(_ event: NSEvent) {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+
+        let mute = NSMenuItem(title: "静音 30 分钟", action: #selector(ctxMute30), keyEquivalent: "")
+        mute.target = self
+        menu.addItem(mute)
+
+        let snooze = NSMenuItem(title: "贪睡 1 小时", action: #selector(ctxSnoozeHour), keyEquivalent: "")
+        snooze.target = self
+        menu.addItem(snooze)
+
+        menu.addItem(.separator())
+
+        let skinMenu = NSMenu()
+        for id in skinOrder {
+            let label = skinTable[id]?.label ?? id
+            let item = NSMenuItem(title: effectiveSkinId == id ? "\(label) ✓" : label, action: #selector(ctxPickSkin(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = id
+            skinMenu.addItem(item)
+        }
+        let skinItem = NSMenuItem(title: "切换角色", action: nil, keyEquivalent: "")
+        skinItem.submenu = skinMenu
+        menu.addItem(skinItem)
+
+        menu.addItem(.separator())
+
+        let workbench = NSMenuItem(title: "打开小监工工作台", action: #selector(ctxOpenWorkbench), keyEquivalent: "")
+        workbench.target = self
+        menu.addItem(workbench)
+
+        let hide = NSMenuItem(title: "隐藏桌宠", action: #selector(ctxHidePet), keyEquivalent: "")
+        hide.target = self
+        menu.addItem(hide)
+
+        NSMenu.popUpContextMenu(menu, with: event, for: petView)
+    }
+
+    @objc private func ctxMute30() {
+        mutedUntil = nowSec() + 30 * 60
+        speechLine = nil
+        publishState(force: true)
+    }
+
+    @objc private func ctxSnoozeHour() {
+        snoozedUntil = nowSec() + 60 * 60
+        speechLine = nil
+        publishState(force: true)
+    }
+
+    @objc private func ctxPickSkin(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        selectSkin(id)
+    }
+
+    @objc private func ctxOpenWorkbench() {
+        openWorkbench(page: .today)
+    }
+
+    @objc private func ctxHidePet() {
+        setPetVisible(false)
+    }
+
     func openSettingsWindow() {
         hideMenuPanel()
         // 主窗口打开期间按普通 App 显示在 Dock，关闭后恢复纯菜单栏模式
@@ -2742,7 +3099,7 @@ final class PetController: NSObject, ObservableObject {
         let winW = min(1120, max(920, vis.width - 80))
         let winH = min(840, max(760, vis.height - 80))
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: winW, height: winH), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        w.title = "OpenMoyu · 设置"
+        w.title = "OpenMoyu · 小监工工作台"
         w.isReleasedWhenClosed = false
         w.minSize = NSSize(width: 900, height: 720)
         w.center()

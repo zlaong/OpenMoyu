@@ -52,6 +52,11 @@ struct TalkConfig {
     var apiKey: String
     var cadence: String
     var visible: Bool = true
+    var tone: String = "normal"
+    var eventSummary: Bool = true
+    var eventWait: Bool = true
+    var eventResult: Bool = true
+    var eventIdle: Bool = false
 
     var active: Bool {
         enabled
@@ -139,7 +144,7 @@ final class PetTalker {
             cancelPendingStart()
             announcedRunKey = ""
             progressRunKey = ""
-            if !idleSpoken, now - st.since >= 600 {
+            if cfg.eventIdle, !idleSpoken, now - st.since >= 600 {
                 if fire(.idle, emotion: .normal) { idleSpoken = true }
             }
             return
@@ -152,11 +157,11 @@ final class PetTalker {
 
         // 进入等待 / 完成 / 出错
         if mood != prev {
-            if mood == .waiting {
+            if mood == .waiting, cfg.eventWait {
                 _ = fire(.waiting, emotion: .worry, urgent: true)
-            } else if mood == .success {
+            } else if mood == .success, cfg.eventResult {
                 _ = fire(.done, emotion: .proud, urgent: true)
-            } else if mood == .error {
+            } else if mood == .error, cfg.eventResult {
                 _ = fire(.error, emotion: .comfort, urgent: true)
             }
         }
@@ -171,11 +176,11 @@ final class PetTalker {
         // 新的一轮开工：等 1.6 秒让工具先跑起来，再复述"打算怎么干"
         if busy.contains(mood), !runKey.hasPrefix("|"), runKey != announcedRunKey {
             announcedRunKey = runKey
-            scheduleStart(runKey: runKey)
+            if cfg.eventSummary { scheduleStart(runKey: runKey) }
         }
 
-        // 卡住：连续失败或对着同一个地方反复改
-        if busy.contains(mood) {
+        // 卡住 / 拖太久 / 进度汇报：都属于阶段总结
+        if busy.contains(mood), cfg.eventSummary {
             let stuck = snap.failures >= 2 || (snap.repeatCount >= 3 && !snap.repeatTarget.isEmpty)
             if stuck, now - lastStuckAt >= 120 {
                 if fire(.stuck, emotion: .complain) { lastStuckAt = now }
@@ -237,7 +242,7 @@ final class PetTalker {
         seq += 1
         let id = seq
         let modelName = cfg.model
-        let (system, user) = PetTalker.buildPrompt(kind: kind, snap: snap, emotion: emotion)
+        let (system, user) = PetTalker.buildPrompt(kind: kind, snap: snap, emotion: emotion, tone: cfg.tone)
         inFlight += 1
         // URLSession 的 async 请求本身不占主线程，这里直接挂在主 actor 的 Task 上，回来再更新状态
         Task { [weak self] in
@@ -266,7 +271,7 @@ final class PetTalker {
         case "gemini":
             return ("猫娘", "慵懒、爱吐槽、有点小傲娇；嘴上嫌弃，其实一直在偷偷帮忙，称用户为「主人」。")
         default:
-            return ("蓝毛小女仆", "认真、爱操心、嘴硬心软；会认真复述任务进展，偶尔小声吐槽，但始终站在主人这边，称用户为「主人」。")
+            return ("大肥鱼", "认真、爱操心、嘴硬心软；会认真复述任务进展，偶尔小声吐槽，但始终站在主人这边，称用户为「主人」。")
         }
     }
 
@@ -308,7 +313,7 @@ final class PetTalker {
 
     /// 编程助手一轮思考结束时调用：把刚想完的思路压成一句"接下来打算怎么做"，显性显示出来
     func noteReasoningEnded(text: String) {
-        guard let cfg = configProvider?(), cfg.active else { return }
+        guard let cfg = configProvider?(), cfg.active, cfg.eventSummary else { return }
         guard inFlight < PetTalker.maxInFlight else { return }
         let reasoning = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard reasoning.count >= 40 else { return }   // 太短的思考没啥好总结
@@ -325,7 +330,7 @@ final class PetTalker {
         planSpokenRunKey = runKey
         let excerpt = reasoning.count > 900 ? String(reasoning.suffix(900)) : reasoning
         let modelName = cfg.model
-        let (system, user) = PetTalker.buildPlanPrompt(reasoning: excerpt, snap: snap, emotion: .normal)
+        let (system, user) = PetTalker.buildPlanPrompt(reasoning: excerpt, snap: snap, emotion: .normal, tone: cfg.tone)
         seq += 1
         let id = seq
         inFlight += 1
@@ -343,7 +348,15 @@ final class PetTalker {
     }
 
     /// 思考完总结的提示词：基于助手刚想完的思路，只取"接下来要做什么"
-    static func buildPlanPrompt(reasoning: String, snap: SpeechSnapshot?, emotion: SpeechEmotion) -> (String, String) {
+    static func toneGuidance(_ tone: String) -> String {
+        switch tone {
+        case "tease": return "整体语气可以带一点轻微吐槽和傲娇，但不要刻薄、不要怪主人"
+        case "encourage": return "整体语气多给鼓励和安慰，温柔打气，别给主人压力"
+        default: return "整体语气认真自然、像陪在旁边的伙伴"
+        }
+    }
+
+    static func buildPlanPrompt(reasoning: String, snap: SpeechSnapshot?, emotion: SpeechEmotion, tone: String = "normal") -> (String, String) {
         let p = persona(snap?.skinId ?? "deepseek")
         let system = """
         你是桌面宠物「\(p.name)」，\(p.style)
@@ -352,7 +365,7 @@ final class PetTalker {
         1. 只输出这一句台词本身：不要引号、不要括号动作描写、不要表情符号、不要换行、不要解释。
         2. 要短：10 个字左右，连同标点最多 16 个字，超过就算不合格；只说一个动作，不要罗列两件事，宁短勿长。
         3. 直接用动作开头说接下来要做什么，像自己嘀咕一句：比如「查下 auth.ts 的令牌校验」「先跑一遍登录测试」「补一个过期令牌的测试」；不要用「它要…」「它打算…」这种第三人称转述，不要照抄原文、不要空泛。
-        4. \(emotionGuidance(emotion))
+        4. \(emotionGuidance(emotion))；\(toneGuidance(tone))
         5. 用 [[ ]] 包住句子里最多一处最想让主人看到的关键短语（2~8 个字，如「先跑 [[登录测试]]」）；只在确实有重点时用，不要每句都用，不要使用其他 Markdown 符号。
         """
         var lines: [String] = []
@@ -373,7 +386,7 @@ final class PetTalker {
         return (system, lines.joined(separator: "\n"))
     }
 
-    static func buildPrompt(kind: Kind, snap: SpeechSnapshot, emotion: SpeechEmotion) -> (String, String) {
+    static func buildPrompt(kind: Kind, snap: SpeechSnapshot, emotion: SpeechEmotion, tone: String = "normal") -> (String, String) {
         let p = persona(snap.skinId)
         let system = """
         你是桌面宠物「\(p.name)」，\(p.style)
@@ -382,7 +395,7 @@ final class PetTalker {
         1. 只输出这一句台词本身：不要引号、不要括号动作描写、不要表情符号、不要换行、不要解释。
         2. 要短：10 个字左右，连同标点最多 16 个字，超过就算不合格；只说一个动作，不要罗列两件事，宁短勿长。
         3. 必须扣住任务近况里的具体内容（主人交代的任务、正在做什么、改什么、卡在哪），不要拿对话标题代替任务内容，也不要空泛。
-        4. \(emotionGuidance(emotion))
+        4. \(emotionGuidance(emotion))；\(toneGuidance(tone))
         5. 用 [[ ]] 包住句子里最多一处最想让主人看到的关键短语（2~8 个字，如「补一个 [[过期令牌的测试]]」）；只在确实有重点时用，不要每句都用，不要使用其他 Markdown 符号。
         """
 

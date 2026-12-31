@@ -26,7 +26,7 @@ const SCALE_MAX = 1.8
 const SKIN_SWITCH_DEBOUNCE = 1200
 
 const SKINS = {
-  deepseek: { label: '蓝毛小女仆', modelLabel: 'DeepSeek' },
+  deepseek: { label: '大肥鱼', modelLabel: 'DeepSeek' },
   claude: { label: '花花娘', modelLabel: 'Claude' },
   gpt: { label: '白龙娘', modelLabel: 'GPT' },
   gemini: { label: '猫娘', modelLabel: 'Gemini' },

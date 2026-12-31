@@ -386,7 +386,7 @@ def main():
         for m in pools.get('moves', []):
             random_names.append(m if isinstance(m, str) else m.get('name'))
         skins['deepseek'] = {
-            'label': '蓝毛小女仆',
+            'label': '大肥鱼',
             'modelLabel': 'DeepSeek',
             'files': fish_files,
             'alphaFiles': alpha_files,

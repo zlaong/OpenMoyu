@@ -9,6 +9,7 @@ final class PetPanel: NSPanel {
 final class PetView: NSView {
     var onOpenSettings: (() -> Void)?
     var onOpenOpenCode: (() -> Void)?
+    var onRightClick: ((NSEvent) -> Void)?
     var onDragStarted: (() -> Void)?
     var onDragEnded: (() -> Void)?
     var onPlayClip: ((String?, Bool, (() -> Void)?) -> Void)?
@@ -758,7 +759,7 @@ final class PetView: NSView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        // 右键不做任何事（菜单在顶部菜单栏）
+        onRightClick?(event)
     }
 }
 

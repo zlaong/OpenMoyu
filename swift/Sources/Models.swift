@@ -64,13 +64,19 @@ struct PetConfig: Codable {
     var sayModel: String = defaultSayModel
     var sayApiKey: String = ""
     var sayCadence: String = "normal"
+    var sayTone: String = "normal"
+    var sayEventSummary: Bool = true
+    var sayEventWait: Bool = true
+    var sayEventResult: Bool = true
+    var sayEventIdle: Bool = false
     var sayPriceInput: Double = defaultSayPriceInput
     var sayPriceOutput: Double = defaultSayPriceOutput
     var sayPriceCache: Double = defaultSayPriceCache
 
     enum CodingKeys: String, CodingKey {
         case connectionMode, opencodeUrl, opencodePassword, tokenHubUrl, petVisible, alwaysOnTop, pos, skinMode, skinId, scale, bubbleOpacity, glowIntensity, glowRadius, glowEnabled, lowFrameRate, simpleShadow, idleSleepMinutes
-        case sayEnabled, sayBaseUrl, sayModel, sayApiKey, sayCadence
+        case sayEnabled, sayBaseUrl, sayModel, sayApiKey, sayCadence, sayTone
+        case sayEventSummary, sayEventWait, sayEventResult, sayEventIdle
         case sayPriceInput, sayPriceOutput, sayPriceCache
     }
 
@@ -111,6 +117,12 @@ struct PetConfig: Codable {
         sayApiKey = try c.decodeIfPresent(String.self, forKey: .sayApiKey) ?? ""
         let savedCadence = try c.decodeIfPresent(String.self, forKey: .sayCadence) ?? "normal"
         sayCadence = ["quiet", "normal", "chatty"].contains(savedCadence) ? savedCadence : "normal"
+        let savedTone = try c.decodeIfPresent(String.self, forKey: .sayTone) ?? "normal"
+        sayTone = ["normal", "tease", "encourage"].contains(savedTone) ? savedTone : "normal"
+        sayEventSummary = try c.decodeIfPresent(Bool.self, forKey: .sayEventSummary) ?? true
+        sayEventWait = try c.decodeIfPresent(Bool.self, forKey: .sayEventWait) ?? true
+        sayEventResult = try c.decodeIfPresent(Bool.self, forKey: .sayEventResult) ?? true
+        sayEventIdle = try c.decodeIfPresent(Bool.self, forKey: .sayEventIdle) ?? false
         sayPriceInput = max(0, try c.decodeIfPresent(Double.self, forKey: .sayPriceInput) ?? defaultSayPriceInput)
         sayPriceOutput = max(0, try c.decodeIfPresent(Double.self, forKey: .sayPriceOutput) ?? defaultSayPriceOutput)
         sayPriceCache = max(0, try c.decodeIfPresent(Double.self, forKey: .sayPriceCache) ?? defaultSayPriceCache)
@@ -309,6 +321,114 @@ struct RuntimeState {
     var speech: SpeechLine? = nil
 }
 
+// MARK: - 小监工工作台：播报记录与会话复盘
+
+struct JournalReport: Codable, Equatable, Identifiable {
+    var id: String
+    var at: Double
+    var text: String
+    var emotion: String
+    var kind: String        // summary | wait | done | error | idle
+    var state: String       // 干活中 / 等你确认 / 完成 / 出错 / 空闲
+    var sessionId: String
+    var sessionTitle: String
+    var skinId: String
+}
+
+struct JournalNode: Codable, Equatable, Identifiable {
+    var id: String
+    var at: Double
+    var title: String
+    var text: String
+    var flagged: Bool = false
+}
+
+struct JournalStep: Codable, Equatable, Identifiable {
+    var id: String
+    var label: String
+    var detail: String
+    var failed: Bool = false
+}
+
+struct JournalSession: Codable, Equatable, Identifiable {
+    var id: String
+    var title: String
+    var model: String
+    var skinId: String
+    var status: String       // running | done | error
+    var startedAt: Double
+    var endedAt: Double = 0
+    var durationMs: Double = 0
+    var conclusion: String = ""
+    var conclusionSub: String = ""
+    var nodes: [JournalNode] = []
+    var steps: [JournalStep] = []
+    var flagged: Bool = false
+}
+
+struct JournalData: Codable, Equatable {
+    var reports: [JournalReport] = []
+    var sessions: [JournalSession] = []
+}
+
+struct WorkbenchSnapshot: Equatable {
+    var journal = JournalData()
+    var running: [ActiveSessionProgress] = []
+    var waiting: [PendingWaitItem] = []
+    var notice: CompletionNoticeItem? = nil
+    var todayTalkCost: Double = 0
+    var todayCalls: Int = 0
+    var todayTokens: Int = 0
+    var todayMood: String = "idle"
+    var todayStatusLabel: String = "空闲"
+    var currentSkinId: String = "deepseek"
+    var activeModels: [ActiveModelInfo] = []
+    var connected: Bool = false
+    var generating: Bool = false
+    var updatedAt: Double = 0
+}
+
+enum WorkbenchPage: String, CaseIterable, Identifiable {
+    case today, sessions, reports, style, settings, about
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .today: return "今日"
+        case .sessions: return "会话"
+        case .reports: return "播报记录"
+        case .style: return "角色与播报"
+        case .settings: return "设置"
+        case .about: return "关于"
+        }
+    }
+    var subtitle: String {
+        switch self {
+        case .today: return "她替你盯了什么、有没有事找你，一眼看清"
+        case .sessions: return "从一句话结论往下翻，看见 AI 每一步在怎么想"
+        case .reports: return "她替你说过的每一句总结都在这里，可回溯到当时的会话"
+        case .style: return "选谁陪着你、她多久说一次话、用什么语气说"
+        case .settings: return "原来的全部设置项都收在这里"
+        case .about: return "版本信息与素材署名"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .today: return "house.fill"
+        case .sessions: return "list.bullet.rectangle"
+        case .reports: return "bubble.left.and.bubble.right.fill"
+        case .style: return "sparkles"
+        case .settings: return "gearshape.fill"
+        case .about: return "info.circle.fill"
+        }
+    }
+}
+
+final class WorkbenchStore: ObservableObject {
+    @Published var page: WorkbenchPage = .today
+    @Published var selectedSessionId: String? = nil
+    @Published var snapshot = WorkbenchSnapshot()
+}
+
 struct SettingsSnapshot: Equatable {
     var connectionMode: String = "local"
     var customUrl: String = ""
@@ -332,6 +452,11 @@ struct SettingsSnapshot: Equatable {
     var sayModel: String = defaultSayModel
     var sayApiKey: String = ""
     var sayCadence: String = "normal"
+    var sayTone: String = "normal"
+    var sayEventSummary: Bool = true
+    var sayEventWait: Bool = true
+    var sayEventResult: Bool = true
+    var sayEventIdle: Bool = false
     var sayPriceInput: Double = defaultSayPriceInput
     var sayPriceOutput: Double = defaultSayPriceOutput
     var sayPriceCache: Double = defaultSayPriceCache

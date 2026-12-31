@@ -50,7 +50,7 @@ private func skinPalette(_ id: String) -> SkinPalette {
     case "gemini":
         return SkinPalette(bg: Color(hex: "#f0eaff"), grad: LinearGradient(colors: [Color(hex: "#d6c5f7"), Color(hex: "#b39fe8")], startPoint: .top, endPoint: .bottom), label: "猫娘")
     default:
-        return SkinPalette(bg: Color(hex: "#e3f6fd"), grad: LinearGradient(colors: [Color(hex: "#a5e1f5"), Color(hex: "#7ac7e0")], startPoint: .top, endPoint: .bottom), label: "蓝毛小女仆")
+        return SkinPalette(bg: Color(hex: "#e3f6fd"), grad: LinearGradient(colors: [Color(hex: "#a5e1f5"), Color(hex: "#7ac7e0")], startPoint: .top, endPoint: .bottom), label: "大肥鱼")
     }
 }
 
@@ -554,6 +554,7 @@ struct MenuPanelView: View {
                         session: session,
                         pending: pendingKeys.contains("interrupt:\(session.id)"),
                         onOpen: { app.openOpenCode() },
+                        onIdea: { app.openWorkbench(page: .sessions, sessionId: session.id) },
                         onInterrupt: { interruptSession(session) }
                     )
                     .padding(.bottom, 9)
@@ -568,6 +569,21 @@ struct MenuPanelView: View {
                     .padding(.top, 4)
                     .padding(.bottom, 2)
             }
+            Button {
+                app.openWorkbench(page: .reports)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 9.5, weight: .bold))
+                    Text("播报记录与历史通知")
+                        .font(.system(size: 10.5, weight: .bold))
+                }
+                .foregroundColor(Color(hex: "#6f8f6c"))
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.top, 8)
+                .padding(.bottom, 2)
+            }
+            .buttonStyle(.plain)
         }
     }
 
@@ -1259,6 +1275,7 @@ private struct SessionCardView: View {
     let session: ActiveSessionProgress
     let pending: Bool
     let onOpen: () -> Void
+    let onIdea: () -> Void
     let onInterrupt: () -> Void
 
     @State private var hovering = false
@@ -1356,6 +1373,21 @@ private struct SessionCardView: View {
             .padding(.top, 10)
             .padding(.trailing, 10)
             .help("中断这个对话")
+        }
+        .overlay(alignment: .bottomTrailing) {
+            Button(action: onIdea) {
+                Text("查看思路 ›")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(Color(hex: "#4f8a5f"))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color(hex: "#eef7ec")))
+                    .overlay(Capsule().strokeBorder(Color(hex: "#cfe6d0"), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .padding(.trailing, 12)
+            .padding(.bottom, 8)
+            .help("在工作台查看这个会话的执行思路")
         }
         .onHover { hovering = $0 }
     }

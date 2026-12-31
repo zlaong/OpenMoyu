@@ -130,39 +130,43 @@ private final class PreviewVideoNSView: NSView {
 struct SettingsView: View {
     let app: PetController
     @ObservedObject var store: SettingsStore
+    @ObservedObject var workbenchStore: WorkbenchStore
 
     enum Tab: String, CaseIterable, Identifiable {
-        case general, character, pet, model, connection, about
+        case today, sessions, reports, style, settings, about
         var id: String { rawValue }
-
         var title: String {
             switch self {
-            case .general: return "常规"
-            case .character: return "角色"
-            case .pet: return "桌宠界面"
-            case .model: return "桌宠模型"
-            case .connection: return "OpenCode 服务"
+            case .today: return "今日"
+            case .sessions: return "会话"
+            case .reports: return "播报记录"
+            case .style: return "角色与播报"
+            case .settings: return "设置"
             case .about: return "关于"
             }
         }
-        var subtitle: String {
+        var subtitle: String { WorkbenchPage(rawValue: rawValue)?.subtitle ?? "" }
+        var icon: String { WorkbenchPage(rawValue: rawValue)?.icon ?? "circle.fill" }
+        var workbenchPage: WorkbenchPage { WorkbenchPage(rawValue: rawValue) ?? .today }
+    }
+
+    enum SettingsSection: String, CaseIterable, Identifiable {
+        case general, pet, model, connection
+        var id: String { rawValue }
+        var title: String {
             switch self {
-            case .general: return "系统行为与维护操作"
-            case .character: return "选一个喜欢的 AI 娘，点动作预览看看她会做什么"
-            case .pet: return "调整桌宠大小、气泡、光晕和空闲休眠"
-            case .model: return "桌宠说话的模型配置与 token 消耗"
-            case .connection: return "连接本机或远程的 OpenCode 后台服务"
-            case .about: return "版本信息与素材署名"
+            case .general: return "常规"
+            case .pet: return "桌宠界面"
+            case .model: return "桌宠模型"
+            case .connection: return "OpenCode 服务"
             }
         }
         var icon: String {
             switch self {
             case .general: return "gearshape.fill"
-            case .character: return "sparkles"
             case .pet: return "pawprint.fill"
             case .model: return "cpu"
             case .connection: return "bolt.horizontal.circle.fill"
-            case .about: return "info.circle.fill"
             }
         }
     }
@@ -174,7 +178,7 @@ struct SettingsView: View {
         var key: String { id }
     }
 
-    @State private var tab: Tab = .character
+    @State private var settingsSection: SettingsSection = .general
     @State private var urlText: String = ""
     @State private var pwdText: String = ""
     @State private var testMessage: String = ""
@@ -208,7 +212,10 @@ struct SettingsView: View {
     init(app: PetController) {
         self.app = app
         self._store = ObservedObject(wrappedValue: app.settingsStore)
+        self._workbenchStore = ObservedObject(wrappedValue: app.workbench)
     }
+
+    private var tab: Tab { Tab(rawValue: workbenchStore.page.rawValue) ?? .today }
 
     private var snap: SettingsSnapshot { store.snapshot }
 
@@ -269,7 +276,7 @@ struct SettingsView: View {
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text("OpenMoyu").font(.system(size: 16, weight: .heavy)).foregroundColor(brown)
-                    Text("设置 · \(effectiveLabel)").font(.system(size: 10.5, weight: .semibold)).foregroundColor(brown2).lineLimit(1)
+                    Text("小监工工作台 · \(effectiveLabel)").font(.system(size: 10.5, weight: .semibold)).foregroundColor(brown2).lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }
@@ -317,7 +324,7 @@ struct SettingsView: View {
         let selected = tab == item
         let hovered = hoveredTab == item
         return Button {
-            tab = item
+            workbenchStore.page = item.workbenchPage
         } label: {
             HStack(spacing: 9) {
                 Image(systemName: item.icon)
@@ -389,18 +396,66 @@ struct SettingsView: View {
     @ViewBuilder
     private var detailContent: some View {
         switch tab {
-        case .general:
-            generalPane
-        case .character:
-            characterPane
-        case .pet:
-            petPane
-        case .model:
-            modelPane
-        case .connection:
-            connectionPane
+        case .today:
+            TodayPageView(app: app, store: workbenchStore)
+        case .sessions:
+            SessionsPageView(app: app, store: workbenchStore)
+        case .reports:
+            ReportsPageView(app: app, store: workbenchStore)
+        case .style:
+            stylePane
+        case .settings:
+            settingsPane
         case .about:
             aboutPane
+        }
+    }
+
+    private var stylePane: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SpeechStyleCard(app: app, snap: snap)
+            characterPane
+        }
+    }
+
+    private var settingsPane: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
+                ForEach(SettingsSection.allCases) { sec in
+                    let on = settingsSection == sec
+                    Button {
+                        settingsSection = sec
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: sec.icon).font(.system(size: 10.5, weight: .bold))
+                            Text(sec.title).font(.system(size: 11.5, weight: on ? .bold : .semibold))
+                        }
+                        .foregroundColor(on ? greenDark : brown2)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(on ? Color(hex: "#f3faf0") : Color(hex: "#fffdf7"))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(on ? Color(hex: "#9ecfa6") : line, lineWidth: on ? 1.5 : 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer(minLength: 0)
+            }
+            switch settingsSection {
+            case .general:
+                generalPane
+            case .pet:
+                petPane
+            case .model:
+                modelPane
+            case .connection:
+                connectionPane
+            }
         }
     }
 
@@ -1283,7 +1338,7 @@ struct SettingsView: View {
         }
 
         card(title: "素材署名与许可") {
-            Text("界面与程序逻辑为本项目自研。角色立绘来自 crosspet（CC BY-NC-SA 4.0），动作素材来自 aboutme-pets，DeepSeek 蓝毛小女仆动画来自 dsh-pet / DeepWhale-Desktop。\n仅限个人与非商业使用；公开分享须保留署名并采用相同许可（CC BY-NC-SA 4.0）。角色是各模型品牌的同人拟人，非官方合作。")
+            Text("界面与程序逻辑为本项目自研。角色立绘来自 crosspet（CC BY-NC-SA 4.0），动作素材来自 aboutme-pets，DeepSeek 大肥鱼动画来自 dsh-pet / DeepWhale-Desktop。\n仅限个人与非商业使用；公开分享须保留署名并采用相同许可（CC BY-NC-SA 4.0）。角色是各模型品牌的同人拟人，非官方合作。")
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundColor(brown2)
                 .lineSpacing(4)
